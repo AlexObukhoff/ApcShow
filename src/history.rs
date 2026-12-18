@@ -17,7 +17,7 @@ pub fn record(data: &mut Value, restore: bool) -> Result<()> {
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| env::var_os("HOME").map(|p| Path::new(&p).join(".cache")))
-        .ok_or("Недоступен домашний каталог")?;
+        .ok_or("Home directory unavailable")?;
     save(&cache.join("apcshow"), data, now, restore)
 }
 

@@ -7,7 +7,7 @@ fn battery_date(date: &str) -> Result<String> {
         || !date.bytes().all(|b| b.is_ascii_digit() || b == b'-')
         || date < "2000-01-01"
     {
-        return Err("Нужна дата ГГГГ-ММ-ДД".into());
+        return Err("Enter a date in YYYY-MM-DD format".into());
     }
     let formatted = Command::new("/usr/bin/date")
         .args(["-d", date, "+%F"])
@@ -18,7 +18,7 @@ fn battery_date(date: &str) -> Result<String> {
         || std::str::from_utf8(&formatted.stdout)?.trim() != date
         || date > std::str::from_utf8(&today.stdout)?.trim()
     {
-        return Err("Проверьте дату замены батареи".into());
+        return Err("Check the battery replacement date".into());
     }
     Ok(format!("{}/{}/{}", &date[5..7], &date[8..], &date[..4]))
 }
@@ -42,7 +42,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "Your choice: ",
             if op == "mute" { "D" } else { "E" }.to_owned(),
         ),
-        _ => return Err("Неизвестная команда".into()),
+        _ => return Err("Unknown command".into()),
     };
     if !managed {
         // The system manager restores monitoring even if the desktop session exits.
@@ -67,12 +67,12 @@ pub fn run(args: &[String]) -> Result<()> {
             .args(args)
             .status()?;
         if !result.success() {
-            return Err("Операция не завершена. Проверьте состояние apcupsd.".into());
+            return Err("Operation failed. Check the apcupsd service.".into());
         }
         return Ok(());
     }
     if std::env::var("RUNTIME_DIRECTORY").as_deref() != Ok("/run/apcshow") {
-        return Err("Нужна служба обслуживания".into());
+        return Err("Maintenance service required".into());
     }
     let data = status()?;
     if data["online"] != true
@@ -85,17 +85,17 @@ pub fn run(args: &[String]) -> Result<()> {
             Some("USB UPS Driver" | "MODBUS UPS Driver")
         )
     {
-        return Err("Требуется ONLINE и apcupsd 3.14.14 USB или MODBUS".into());
+        return Err("Requires ONLINE status and apcupsd 3.14.14 over USB or Modbus".into());
     }
     if option == "6" && data["driver"] != "USB UPS Driver" {
-        return Err("В режиме Modbus звук регулируется на панели ИБП".into());
+        return Err("In Modbus mode, adjust the alarm on the UPS panel".into());
     }
     if !Command::new("/usr/bin/systemctl")
         .args(["stop", "apcupsd.service"])
         .status()?
         .success()
     {
-        return Err("Не удалось остановить apcupsd".into());
+        return Err("Could not stop apcupsd".into());
     }
     let mut child = Command::new("/usr/bin/stdbuf")
         .args(["-o0", "/usr/sbin/apctest"])
@@ -112,7 +112,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let code = child.wait()?;
     result?;
     if !code.success() {
-        return Err("Ошибка apctest".into());
+        return Err("apctest failed".into());
     }
     Ok(())
 }
@@ -137,7 +137,7 @@ fn interact(
         if text.ends_with("Q) Quit") {
             if !selected {
                 if !text.contains(menu) {
-                    return Err("Команда отсутствует в меню apctest".into());
+                    return Err("Command not found in the apctest menu".into());
                 }
                 writeln!(writer, "{option}")?;
                 selected = true;
@@ -152,13 +152,13 @@ fn interact(
                     || result.contains("DID NOT COMPLETE")
                     || result.contains("Invalid date")
                 {
-                    return Err("ИБП не подтвердил операцию".into());
+                    return Err("The UPS did not confirm the operation".into());
                 }
                 return Ok(());
             }
         }
     }
-    Err("Неожиданный ответ apctest".into())
+    Err("Unexpected response from apctest".into())
 }
 
 #[cfg(test)]

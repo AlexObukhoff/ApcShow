@@ -44,3 +44,26 @@
 .apc-primary:hover, .apc-primary:focus { background-color: #94f5ce; }
 .apc-footer { border-top: 1px solid #334051; padding-top: 15px; spacing: 13px; }
 .apc-compact .apc-footer { border-color: #393e49; padding-top: 11px; }
+
+.apc-notice {
+    -arrow-background-color: #17202c;
+    -arrow-border-color: #354961;
+    -arrow-border-width: 1px;
+    -arrow-border-radius: 15px;
+    -arrow-base: 20px;
+    -arrow-rise: 10px;
+    -boxpointer-gap: 6px;
+}
+.apc-notice-body {
+    font-family: Lato, sans-serif;
+    min-width: 270px;
+    padding: 15px 19px;
+    spacing: 14px;
+}
+.apc-notice-mark {
+    background-color: #253142;
+    border-radius: 22px;
+    width: 44px;
+    text-align: center;
+    padding: 7px 0;
+}

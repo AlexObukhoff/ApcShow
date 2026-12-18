@@ -20,18 +20,20 @@ fn parse(raw: &str) -> Result<Value> {
             .ok()
             .filter(|v| v.is_finite() && *v >= 0.)
     };
-    let status = get("STATUS").ok_or("Нет поля STATUS")?;
-    let has = |flag| status.split_whitespace().any(|s| s == flag);
+    let status = get("STATUS").ok_or("Missing STATUS field")?;
+    let mut flags: Vec<_> = status.split_whitespace().collect();
+    flags.sort_unstable();
+    let has = |flag| flags.contains(&flag);
     if has("COMMLOST") || has("SLAVE_DOWN") || status.is_empty() {
-        return Err("Потеряна связь с ИБП".into());
+        return Err("Lost connection to UPS".into());
     }
-    let (label, color, online) = match status.split_whitespace().collect::<Vec<_>>().as_slice() {
-        ["ONLINE"] => ("От сети", "#68e2b2", true),
-        ["BOOST", "ONLINE"] | ["ONLINE", "BOOST"] => ("От сети · Повышение", "#ffbe68", true),
-        ["TRIM", "ONLINE"] | ["ONLINE", "TRIM"] => ("От сети · Понижение", "#ffbe68", true),
-        _ if has("LOWBATT") => ("Низкий заряд", "#ff8383", false),
-        _ if has("ONBATT") => ("От батареи", "#ffbe68", false),
-        _ if has("REPLACEBATT") => ("Замените батарею", "#ff8383", false),
+    let (label, color, online) = match flags.as_slice() {
+        ["ONLINE"] => ("Utility power", "#68e2b2", true),
+        ["BOOST", "ONLINE"] => ("Utility · Boost", "#ffbe68", true),
+        ["ONLINE", "TRIM"] => ("Utility · Trim", "#ffbe68", true),
+        _ if has("LOWBATT") => ("Low battery", "#ff8383", false),
+        _ if has("ONBATT") => ("Battery power", "#ffbe68", false),
+        _ if has("REPLACEBATT") => ("Replace battery", "#ff8383", false),
         _ => (status, "#ffbe68", false),
     };
     let load = number("LOADPCT");
@@ -40,7 +42,7 @@ fn parse(raw: &str) -> Result<Value> {
         .map(|(l, p)| l * p / 100.);
     Ok(json!({
         "model":get("MODEL").unwrap_or("APC"), "driver":get("DRIVER"),
-        "label":label,"color":color,"online":online,
+        "status":flags.join(" "),"label":label,"color":color,"online":online,
         "charge":number("BCHARGE"),"minutes":number("TIMELEFT"),
         "battery":number("BATTV"),"line":number("LINEV"),"load":load,"watts":watts,
         "test":get("SELFTEST"),"date":get("BATTDATE"),"alarm":get("ALARMDEL"),
@@ -54,7 +56,7 @@ fn status() -> Result<Value> {
         .output()?;
     if !out.status.success() {
         return Err(format!(
-            "Нет связи с apcupsd. {}",
+            "Cannot connect to apcupsd.\n{}",
             String::from_utf8_lossy(&out.stderr).trim()
         )
         .into());
@@ -99,6 +101,11 @@ mod tests {
     fn regulated_mains() {
         let d = parse("STATUS   : BOOST ONLINE \nLINEV    : 208.8 Volts\nLOADPCT  : 12.3 Percent\nNOMPOWER : 700 Watts").unwrap();
         assert_eq!(d["online"], true);
+        assert_eq!(d["status"], "BOOST ONLINE");
+        assert_eq!(
+            parse("STATUS : ONLINE   BOOST").unwrap()["status"],
+            d["status"]
+        );
         assert_eq!(d["line"], 208.8);
         assert!((d["watts"].as_f64().unwrap() - 86.1).abs() < 0.001);
         assert_eq!(parse("STATUS : TRIM ONLINE").unwrap()["online"], true);
@@ -115,7 +122,7 @@ mod tests {
         let d=parse("STATUS : ONBATT LOWBATT\nLINEV : 0.0 Volts\nLOADPCT : 20.0 Percent\nNOMPOWER : 640 Watts").unwrap();
         assert_eq!(d["line"], 0.);
         assert_eq!(d["watts"], 128.);
-        assert_eq!(d["label"], "Низкий заряд");
+        assert_eq!(d["label"], "Low battery");
         assert!(parse("STATUS : COMMLOST\nBATTV : 27").is_err());
         assert!(parse("STATUS : ONLINE\nLOADPCT : 12").unwrap()["watts"].is_null());
     }

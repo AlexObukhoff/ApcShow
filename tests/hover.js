@@ -2,7 +2,7 @@
 const Cairo = imports.cairo;
 const {GLib} = imports.gi;
 const [,source] = GLib.file_get_contents('applet/applet.js');
-const loadGraph = new Function('imports','global',imports.byteArray.toString(source)+'\nreturn {graph,timeline,timeScale,powerIcon};');
+const loadGraph = new Function('imports','global',imports.byteArray.toString(source)+'\nreturn {graph,timeline,timeScale,powerIcon,loadBar};');
 let pointer;
 class DrawingArea {
     connect(signal, callback) { this[signal] = callback; }
@@ -19,7 +19,7 @@ class DrawingArea {
         return cr;
     }
 }
-const {graph,timeline,timeScale,powerIcon} = loadGraph({
+const {graph,timeline,timeScale,powerIcon,loadBar} = loadGraph({
     cairo: Cairo,
     ui: {applet: {TextIconApplet: class {}}},
     gi: {GLib,St: {DrawingArea}}
@@ -87,4 +87,18 @@ for (const charge of [undefined,0,50,100]) {
     const icon = powerIcon(charge);
     icon.height = 34;
     icon.queue_repaint();
+}
+
+// At 357 px each segment is 15 px wide, with 3 px gaps.
+for (const [load,filled] of [[0,0],[12.5,37.5],[100,300],[110,300]]) {
+    const bar = loadBar(load);
+    let width = 0;
+    bar.get_surface_size = () => [357,14];
+    bar.get_context = () => ({
+        scale(){}, selectFontFace(){}, setFontSize(){}, fill(){}, $dispose(){},
+        setSourceRGB(r) { this.active = r > .5; },
+        rectangle(x,y,w) { if (this.active) width += w; }
+    });
+    bar.queue_repaint();
+    if (width !== filled) throw Error('Wrong load bar width for '+load+'%');
 }

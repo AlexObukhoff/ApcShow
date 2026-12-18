@@ -1,7 +1,8 @@
 {
   "uuid": "apcshow@local",
   "name": "APC Show",
-  "description": "Состояние и графики ИБП APC, управление через apcupsd",
+  "description": "APC UPS monitoring, charts and controls via apcupsd",
   "icon": "battery-full-charged-symbolic",
-  "max-instances": 1
+  "max-instances": 1,
+  "hide-configuration": true
 }
