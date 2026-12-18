@@ -4,7 +4,7 @@
 
 APC Show puts your APC UPS battery charge and estimated runtime on the Cinnamon panel. Click the indicator for live voltage and load charts, or expand the view to review the last 24 hours and run maintenance tasks.
 
-![Expanded view with a load gauge, input voltage and load power charts, shown in Russian](preview.png)
+![Expanded view with a load gauge, input voltage and load power charts](preview-en.png)
 
 ## Install
 
@@ -110,3 +110,7 @@ apcaccess
 ```
 
 Run `make check` with Node.js and `cjs` installed to check syntax and run the Rust and applet tests. These checks do not send commands to your UPS.
+
+## License
+
+APC Show is released under the [MIT License](LICENSE).

@@ -13,7 +13,7 @@ install: build target/apcshow@local.mo
 	install -d "$(DEST)/po"
 	install -m 644 po/ru.po "$(DEST)/po/"
 	install -D -m 644 target/apcshow@local.mo "$(LOCALEDIR)/ru/LC_MESSAGES/apcshow@local.mo"
-	install -m 644 applet/* "$(DEST)/"
+	install -m 644 LICENSE applet/* "$(DEST)/"
 	install -m 755 target/release/apcshow "$(DEST)/"
 
 control: build
