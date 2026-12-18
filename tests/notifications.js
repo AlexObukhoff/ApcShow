@@ -1,26 +1,28 @@
 const {GLib} = imports.gi;
-const [,source] = GLib.file_get_contents('applet/applet.js');
+const [,source] = GLib.file_get_contents('applet/dashboard.js');
 const catalog = JSON.parse(imports.byteArray.toString(GLib.file_get_contents('applet/ru.json')[1]));
 const code = imports.byteArray.toString(source);
 for (const [,key] of code.matchAll(/\btr\('([^']+)'\)/g)) {
     if (!catalog[key]) throw Error('Missing translation: '+key);
 }
-const load = new Function('imports','catalog',code +
-    '\nrussian = catalog; return {ApcShow, statusNotice, selectLanguage, tr, mockExecute:fn => execute=fn};');
+const load = new Function('imports','catalog','global','const module = {};\n'+code +
+    '\nrussian = catalog; return {Dashboard,Monitor, statusNotice, selectLanguage, tr, mockExecute:fn => execute=fn};');
 const timers = new Map();
 const mainloop = {
     timeout_add_seconds(seconds, fn) { timers.set(fn, seconds); return fn; },
+    idle_add(fn) { timers.set(fn,0); return fn; },
     source_remove(fn) { timers.delete(fn); }
 };
 class Actor {
     constructor(props) { Object.assign(this,props); }
     children = [];
+    clutter_text = {};
     add(actor) { this.children.push(actor); }
     add_actor(actor) { this.add(actor); }
     destroy_all_children() { this.children = []; }
     set_style_class_name() {}
     set_style() {}
-    connect() {}
+    connect(signal,fn) { this[signal] = fn; }
     queue_repaint() { this.redrawn = true; }
     set_text(text) { this.text = text; }
     add_style_class_name() {}
@@ -48,13 +50,16 @@ class Submenu {
     }
 }
 let maintenance = false;
-const {ApcShow,statusNotice,selectLanguage,tr,mockExecute} = load({
+const shell = {logError(e) { throw e; }};
+const platform = {
+    byteArray:imports.byteArray,
     mainloop,
     ui: {popupMenu:{PopupMenuItem:Item,PopupSubMenuMenuItem:Submenu},applet:{TextIconApplet:class {}}, main:{uiGroup:new Actor()},
         boxpointer:{BoxPointer:Popup,PopupAnimation:{FULL:1}}},
-    gi: {GLib:{__proto__:GLib,file_test:path => path === '/run/apcshow/restart' && maintenance},
+    gi: {GLib:{__proto__:GLib,file_get_contents:p => GLib.file_get_contents(p.replace('desklet/ru.json','applet/ru.json')),file_test:path => path === '/run/apcshow/restart' && maintenance},
         St:{Label:Actor,DrawingArea:Actor,Button:Actor, BoxLayout:Actor, Align:{MIDDLE:1}}}
-},catalog);
+};
+const {Dashboard,Monitor,statusNotice,selectLanguage,tr,mockExecute} = load(platform,catalog,shell);
 const mains = {status:'ONLINE',label:'Utility power',online:true,line:230,color:'#68e2b2'};
 const boost = {...mains,status:'BOOST ONLINE',label:'Utility · Boost',line:208.8};
 const trim = {...mains,status:'ONLINE TRIM',label:'Utility · Trim'};
@@ -75,12 +80,15 @@ check(statusNotice(mains,lost));
 check(!statusNotice(lost,{error:'timeout'}));
 check(statusNotice(lost,mains).detail.includes('восстановлена'));
 
-const app = Object.create(ApcShow.prototype);
-app._orientation = 2;
-app._applet_icon_box = new Actor();
+const app = Object.create(Dashboard.prototype);
+app.host = {};
+const monitor = app.monitor = new Monitor();
+monitor.views.add(app);
+app.host._orientation = 2;
+app.host._applet_icon_box = new Actor();
 app.showNotice(statusNotice(mains,boost),'UPS');
 const first = app.notice;
-check(first.visible && first.side === 2 && first.anchor === app._applet_icon_box);
+check(first.visible && first.side === 2 && first.anchor === app.host._applet_icon_box);
 app.showNotice(statusNotice(boost,battery),'UPS');
 check(!first.visible && timers.size === 1 && timers.get(app.noticeTimer) === 5);
 check(app.noticeTimer() === false && !app.notice);
@@ -91,12 +99,12 @@ selectLanguage('auto',['fr_FR','C']);
 check(tr('Language') === 'Language');
 let saved = 'en', submenu;
 app.settings = {getValue:()=>saved, setValue:(key,value)=>saved=value};
-app._applet_context_menu = {addMenuItem:item=>submenu=item};
-app.menu = {isOpen:false};
-app.data = battery;
-app.set_applet_icon_symbolic_name = () => {};
-app.set_applet_tooltip = () => {};
-app.set_applet_label = text => app.panelText = text;
+app.host._applet_context_menu = {addMenuItem:item=>submenu=item};
+app.host.menu = {isOpen:false};
+monitor.data = battery;
+app.host.set_applet_icon_symbolic_name = () => {};
+app.host.set_applet_tooltip = () => {};
+app.host.set_applet_label = text => app.panelText = text;
 app.setupLanguageMenu();
 check(submenu.name === 'Language' && app.panelText.includes('41 min'));
 submenu.items[1].activate();
@@ -108,27 +116,27 @@ check(submenu.items[2].checked && !submenu.items[1].checked && app.panelText.inc
 submenu.items[0].activate();
 check(saved === 'auto' && submenu.items[0].checked);
 
-app.history = [];
+monitor.history = [];
 app.updatePanel = () => {};
 function refresh(mode, data) {
     mockExecute((argv,done) => {
         check(argv[1] === mode);
         done(true,JSON.stringify(data.error ? data : {...mains,...data}));
     });
-    app.refresh();
+    monitor.refresh();
 }
 refresh('--restore',{time:100,restoreError:'read failed'});
 refresh('--restore',{time:200,history:[{time:10},{time:100}]});
-check(app.history.map(p=>p.time).join() === '10,100,200');
+check(monitor.history.map(p=>p.time).join() === '10,100,200');
 refresh('--poll',{time:100});
-check(app.history.map(p=>p.time).join() === '10,100');
+check(monitor.history.map(p=>p.time).join() === '10,100');
 refresh('--poll',{time:86400100});
-check(app.history.map(p=>p.time).join() === '100,86400100');
+check(monitor.history.map(p=>p.time).join() === '100,86400100');
 
-check(Object.keys(app.history[1]).sort().join() === 'battery,charge,line,load,time,watts');
+check(Object.keys(monitor.history[1]).sort().join() === 'battery,charge,line,load,time,watts');
 let notices = 0;
 app.showNotice = () => notices++;
-app.busy = true;
+monitor.busy = true;
 refresh('--poll',lost);
 check(notices === 1);
 refresh('--poll',mains);
@@ -144,16 +152,151 @@ app.card = new Actor();
 app.span = 0;
 for (const expanded of [false,true]) {
     app.expanded = expanded;
-    app.data = {...mains,charge:83,load:20,model:'APC'};
-    app.history = [{time:Date.now()-10000,line:230,charge:83,load:20}];
+    monitor.data = {...mains,charge:83,load:20,model:'APC'};
+    monitor.history = [{time:Date.now()-10000,line:230,charge:83,load:20}];
     app.render();
     const [chart] = app.axis.areas;
     const footer = app.card.children.at(-1);
-    app.data.charge = 82;
-    app.history.push({time:Date.now(),line:229,charge:82,load:21});
+    monitor.data.charge = 82;
+    monitor.history.push({time:Date.now(),line:229,charge:82,load:21});
     app.render();
     check(app.axis.areas[0] === chart && chart.redrawn && app.axis.points.length === 2);
     check(app.card.children.at(-1) === footer);
     const containsCharge = actor => actor.text === '82%' || actor.children.some(containsCharge);
     check(containsCharge(app.card));
 }
+
+timers.clear();
+const preferences = {};
+class Store {
+    constructor(host,uuid) {
+        this.values = preferences[uuid] ??= {language:'en'};
+    }
+    getValue(key) { return this.values[key]; }
+    setValue(key,value) { this.values[key] = value; }
+    finalize() { this.closed = true; }
+}
+platform.ui.settings = {AppletSettings:Store, DeskletSettings:Store};
+shell.desklet_container = {};
+shell.workspace_manager = {get_active_workspace:()=>({
+    get_work_area_for_monitor:()=>({x:1000,y:30,width:1000,height:800})
+})};
+platform.ui.main.layoutManager = {findMonitorIndexForActor:()=>1};
+platform.ui.desklet = {Desklet:class {
+    actor = new Actor({x:1700,y:500,width:400,height:600,
+        get_parent:()=>shell.desklet_container,
+        set_position(x,y) { this.x = x; this.y = y; }});
+    _menu = {addMenuItem:item => this.languageMenu = item};
+    setHeader(title) { this.title = title; }
+    setContent(card) { this.card = card; }
+}};
+platform.ui.applet = {
+    TextIconApplet:class {
+        _applet_context_menu = {addMenuItem:item => this.languageMenu = item};
+        set_show_label_in_vertical_panels() {}
+        set_applet_icon_symbolic_name() {}
+        set_applet_label(text) { this.text = text; }
+        set_applet_tooltip() {}
+    },
+    AppletPopupMenu:class {
+        addActor(card) { this.card = card; }
+        close() { this.isOpen = false; }
+        toggle() { this.isOpen = !this.isOpen; }
+        destroy() {}
+    }
+};
+platform.ui.popupMenu.PopupMenuManager = class { addMenu() {} };
+const read = file => imports.byteArray.toString(GLib.file_get_contents(file)[1]);
+const dialogs = [];
+let polls = 0, pending, binary;
+function createWidget(type) {
+    const widgets = load(platform,catalog,shell);
+    widgets.mockExecute((argv,done) => {
+        if (argv[0].startsWith('/usr/bin/')) return dialogs.push({argv,done});
+        polls++;
+        binary = argv[0];
+        pending = data => done(true,JSON.stringify(data));
+    });
+    const main = new Function('imports','require','global',read(type+'/'+type+'.js')+'\nreturn main;')(
+        platform, path => { check(path === './dashboard'); return widgets; }, shell);
+    const meta = JSON.parse(read(type+'/metadata.json'));
+    meta.path = type;
+    return main(meta,1,24,1);
+}
+const panel = createWidget('applet');
+const desktop = createWidget('desklet');
+check(polls === 1 && timers.size === 1 && desktop.title === 'APC Show');
+const tick = [...timers.keys()][0];
+pending({...mains,model:'APC',charge:85,minutes:41,history:[],time:Date.now()});
+check(desktop.dashboard.monitor === panel.dashboard.monitor && desktop.dashboard.axis.points.length === 1);
+check(!desktop.dashboard.expanded && desktop.card === desktop.dashboard.card);
+desktop.languageMenu.items[1].activate();
+check(desktop.languageMenu.name === 'Язык' && panel.languageMenu.name === 'Language');
+desktop.card.children.at(-1).children.at(-1).children.at(-1).clicked();
+check(desktop.dashboard.expanded);
+desktop.actor['notify::allocation']();
+const idle = desktop.fitIdle;
+timers.delete(idle);
+check(!idle() && desktop.actor.x === 1600 && desktop.actor.y === 230);
+desktop.card.children[2].children[1].clicked();
+check(desktop.dashboard.span === 15);
+panel.on_applet_clicked();
+check(panel.menu.isOpen && panel.dashboard.axis.points.length === 1);
+panel.on_applet_removed_from_panel();
+tick();
+check(binary === 'desklet/apcshow' && polls === 2);
+pending({...battery,time:Date.now()});
+check(!desktop.dashboard.notice && timers.size === 1);
+desktop.on_desklet_removed();
+check(timers.size === 0 && desktop.dashboard.settings.closed);
+const reloaded = createWidget('desklet');
+check(reloaded.dashboard.expanded && reloaded.dashboard.span === 15 && reloaded.languageMenu.name === 'Язык');
+pending({...mains,history:[]});
+const late = createWidget('applet');
+check(!late.dashboard.notice);
+reloaded.dashboard.monitor.refresh();
+pending(battery);
+check(late.dashboard.notice.visible);
+
+late.dashboard.action('test','Test');
+reloaded.dashboard.action('mute','Mute');
+check(dialogs.length === 1 && dialogs[0].argv[1] === '--question');
+dialogs.shift().done(false);
+reloaded.dashboard.action('mute','Mute');
+dialogs.shift().done(true);
+late.dashboard.action('test','Test');
+check(dialogs.length === 1 && dialogs[0].argv[2] === 'mute');
+dialogs.shift().done(true,'');
+check(!late.dashboard.monitor.busy && late.dashboard.monitor.polling && dialogs.shift().argv[1] === '--info');
+late.on_applet_removed_from_panel();
+reloaded.actor['notify::allocation']();
+reloaded.on_desklet_removed();
+pending(mains);
+check(timers.size === 0);
+
+const launches = [];
+const Gio = {
+    SubprocessFlags:imports.gi.Gio.SubprocessFlags,
+    SubprocessLauncher:class {
+        spawnv(argv) {
+            launches.push(argv.join(' '));
+            if (argv[0] === 'missing') throw Error('missing');
+            return {
+                communicate_utf8_async(input,cancel,done) { done(this); },
+                communicate_utf8_finish() { return [true,JSON.stringify({...mains,history:[]}),null]; },
+                get_successful() { return argv[1] === '--restore'; }
+            };
+        }
+    }
+};
+const fallback = load({...platform,gi:{...platform.gi,Gio}},catalog,shell);
+const shared = new fallback.Monitor();
+const broken = {binary:'missing',onReading() {}};
+shared.views.add(broken);
+shared.views.add({binary:'working',onReading() {}});
+shared.refresh();
+check(shared.data.online && launches.join() === 'missing --restore,working --restore');
+shared.views.delete(broken);
+shared.views.add(broken);
+shared.refresh();
+check(shared.data.error && launches.length === 3 && launches[2] === 'working --poll');

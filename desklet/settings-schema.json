@@ -1,0 +1,5 @@
+{
+  "language": {"type": "generic", "default": "auto"},
+  "expanded": {"type": "generic", "default": false},
+  "span": {"type": "generic", "default": 0}
+}

@@ -1,7 +1,7 @@
 const Cairo = imports.cairo;
 const {GLib} = imports.gi;
-const [,source] = GLib.file_get_contents('applet/applet.js');
-const loadGraph = new Function('imports','global',imports.byteArray.toString(source)+'\nreturn {graph,timeline,timeScale,powerIcon,loadBar};');
+const [,source] = GLib.file_get_contents('applet/dashboard.js');
+const loadGraph = new Function('imports','global','const module = {};\n'+imports.byteArray.toString(source)+'\nreturn {graph,timeline,timeScale,powerIcon,loadBar};');
 let pointer;
 class DrawingArea {
     connect(signal, callback) { this[signal] = callback; }

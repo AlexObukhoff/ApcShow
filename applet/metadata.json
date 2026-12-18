@@ -1,5 +1,5 @@
 {
-  "uuid": "apcshow@local",
+  "uuid": "apcshow@AlexObukhoff",
   "name": "APC Show",
   "description": "APC UPS monitoring, charts and controls via apcupsd",
   "icon": "battery-full-charged-symbolic",

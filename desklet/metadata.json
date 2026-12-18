@@ -1,0 +1,9 @@
+{
+  "uuid": "apcshow-desklet@AlexObukhoff",
+  "name": "APC Show",
+  "description": "APC UPS monitoring, charts and controls via apcupsd",
+  "icon": "battery-full-charged-symbolic",
+  "max-instances": 1,
+  "prevent-decorations": true,
+  "hide-configuration": true
+}

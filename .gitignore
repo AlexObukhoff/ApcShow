@@ -1,2 +1,3 @@
 /target
-/apcshow@local.zip
+/apcshow@*.zip
+/apcshow-desklet@*.zip

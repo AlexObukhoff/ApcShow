@@ -2,13 +2,13 @@
 
 **English** · [Русский](readme.ru.md)
 
-APC Show puts your APC UPS battery charge and estimated runtime on the Cinnamon panel. Click the indicator for live voltage and load charts, or expand the view to review the last 24 hours and run maintenance tasks.
+Monitor an APC UPS from the Cinnamon panel, the desktop, or both. The panel applet shows battery charge and estimated runtime. The desktop desklet keeps voltage and load charts visible. Both offer up to 24 hours of history and optional maintenance controls.
 
 ![Expanded view with a load gauge, input voltage and load power charts](preview-en.png)
 
 ## Install
 
-APC Show was developed on Linux Mint with Cinnamon. The Cinnamon JavaScript applet calls a Rust program every 10 seconds. Monitoring runs as your desktop user.
+APC Show was developed on Linux Mint with Cinnamon. The applet and desklet share one poll every 10 seconds and one history. Monitoring runs as your desktop user.
 
 1. Install Rust with Cargo, GNU Make, and `gettext` for `msgfmt`. Configure `apcupsd` for your UPS.
 2. Check that the local daemon returns a model and status.
@@ -17,25 +17,31 @@ APC Show was developed on Linux Mint with Cinnamon. The Cinnamon JavaScript appl
    /usr/sbin/apcaccess status 127.0.0.1:3551
    ```
 
-3. From the project directory, build and install the applet.
+3. From the project directory, build and install both widgets.
 
    ```sh
    make install
    ```
 
-4. Open **System Settings → Applets**, select **APC Show**, and click **+**.
+4. In **System Settings**, open **Applets** for the panel or **Desklets** for the desktop. Select **APC Show** and click **+**. You can enable both.
 
-The applet lives in `~/.local/share/cinnamon/applets/apcshow@local`. To update it, run `make install` again and reload the applet. The [maintenance helper](#maintenance) is optional.
+To install just one widget, use `make install-applet` or `make install-desklet`.
+
+Use `make install DESTDIR=/tmp/stage` to stage both widgets and translations. If you specify `DEST` (applet) or `DESKLET_DEST` (desklet), only the specified widgets are installed. Set `LOCALEDIR` separately to redirect translations.
+
+The applet lives in `~/.local/share/cinnamon/applets/apcshow@AlexObukhoff`. The desklet lives in `~/.local/share/cinnamon/desklets/apcshow-desklet@AlexObukhoff`. To update, run `make install` again and reload each active widget. The [maintenance helper](#maintenance) is optional.
+
+After upgrading from the old UUIDs, remove the old widgets from the panel and desktop and add the new ones. Cinnamon stores preferences separately for each UUID.
 
 ## Choose a language
 
-Right-click the panel icon and open **Language**. Choose **Automatic**, **English**, or **Русский**. The change takes effect immediately and survives a restart. Automatic mode follows the first supported language in Cinnamon’s preferences and falls back to English.
+Right-click the panel icon or the desklet and open **Language**. Each widget remembers its own language. Choose **Automatic**, **English**, or **Русский**. The change takes effect immediately and survives a restart. Automatic mode follows the first supported language in Cinnamon’s preferences and falls back to English.
 
 Cinnamon controls the language of its standard menu items and applet catalog. External tools may display diagnostics in their own language.
 
 ## Read the dashboard
 
-Hover over the panel icon for battery voltage, the number of transfers to battery power, and the battery replacement date. Click it for the compact view. Choose **Details and controls** to expand it.
+Hover over the panel icon for battery voltage, the number of transfers to battery power, and the battery replacement date. Click it for the compact view. Choose **Details and controls** on either widget to expand it. The desklet starts compact and remembers its view and chart period across restarts.
 
 | Reading | Meaning |
 | --- | --- |
@@ -52,11 +58,11 @@ If the UPS omits `LOADPCT`, the load bar stays hidden. When watts are unavailabl
 
 Hover over either chart to see both readings at the same time. **Auto** fits the available history to the chart, up to 24 hours in the expanded view and one hour in the compact view. **15 min**, **1 hour**, **6 hours**, and **24 hours** show fixed periods ending now. Gaps longer than 25 seconds remain blank.
 
-The applet restores the last 24 hours from hourly files in `$XDG_CACHE_HOME/apcshow` (usually `~/.cache/apcshow`). It records timestamps, input and battery voltages, load power, load percentage, and charge. It removes expired files on startup and at the start of a new hour. Damaged records are skipped with a warning. New readings are saved even when restoration fails. Recording stops when the applet is disabled.
+APC Show restores the last 24 hours from hourly files in `$XDG_CACHE_HOME/apcshow` (usually `~/.cache/apcshow`). It records timestamps, input and battery voltages, load power, load percentage, and charge. It removes expired files on startup and at the start of a new hour. Damaged records are skipped with a warning. New readings are saved even when restoration fails. Recording stops when both widgets are disabled.
 
 ### Notifications
 
-A five-second popup appears next to the panel icon when the UPS changes state or communication is lost or restored. It shows input voltage and load power on utility power, or charge and estimated runtime on battery. Click the icon to dismiss the popup and open the menu.
+With the panel applet enabled, a five-second popup appears next to the panel icon when the UPS changes state or communication is lost or restored. It shows input voltage and load power on utility power, or charge and estimated runtime on battery. Click the icon to dismiss the popup and open the menu.
 
 The first poll is silent. Changes in readings alone do not trigger popups. A transition that reverses between two 10-second polls can go undetected.
 
@@ -109,7 +115,7 @@ apcaccess
 ./target/release/apcshow
 ```
 
-Run `make check` with Node.js and `cjs` installed to check syntax and run the Rust and applet tests. These checks do not send commands to your UPS.
+Run `make check` with Node.js and `cjs` installed to check syntax and run the Rust, Modbus, applet, and desklet tests. These checks do not send commands to your UPS.
 
 ## License
 
