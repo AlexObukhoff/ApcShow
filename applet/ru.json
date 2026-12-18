@@ -82,6 +82,7 @@
   "Replace battery": "Замените батарею",
   "Missing STATUS field": "Нет поля STATUS",
   "Lost connection to UPS": "Потеряна связь с ИБП",
+  "No response from apcupsd within 5 seconds.": "apcupsd не ответил за 5 секунд.",
   "Cannot connect to apcupsd.": "Нет связи с apcupsd.",
   "Home directory unavailable": "Недоступен домашний каталог",
   "Enter a date in YYYY-MM-DD format": "Нужна дата ГГГГ-ММ-ДД",

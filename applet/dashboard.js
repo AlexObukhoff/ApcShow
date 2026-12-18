@@ -339,7 +339,11 @@ class Monitor {
     attach(view) {
         this.views.add(view);
         if (this.views.size === 1) {
-            this.timer = Mainloop.timeout_add_seconds(10, () => {this.refresh(); return true;});
+            this.timer = Mainloop.timeout_add_seconds(10, () => {
+                if (this.skipPolls) this.skipPolls--;
+                else this.refresh();
+                return true;
+            });
             this.refresh();
         }
     }
@@ -365,6 +369,8 @@ class Monitor {
                 this.data = {error: 'Invalid response from APC Show'};
             }
             const d = this.data;
+            // A stalled apcupsd can retain a worker for every request.
+            this.skipPolls = d.timedOut && !this.busy ? 5 : 0;
             const now = d.time || Date.now();
             if (d.history) {
                 if (this.history.length) {

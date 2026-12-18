@@ -1,0 +1,44 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin
+unit=apcupsd.service
+stamp=/run/apcshow-watchdog.last
+
+probe() { timeout 5 apcaccess status 127.0.0.1:3551 >/dev/null; }
+instance() { systemctl show --property=InvocationID --value "$unit"; }
+
+[[ ! -d /run/apcshow ]] || exit 0
+systemctl is-active --quiet "$unit" || exit 0
+id=$(instance)
+[[ -n $id ]] || exit 1
+for attempt in 1 2 3; do
+    if probe; then exit 0; else code=$?; fi
+    if (( code != 124 )); then
+        echo "apcaccess failed (exit $code), skipping restart" >&2
+        exit 1
+    fi
+    if (( attempt < 3 )); then sleep 5; fi
+done
+
+# Serialize recovery with Modbus setup and apctest, including its ExecStopPost handoff.
+exec 9>/run/apcshow-modbus.lock
+flock -n 9 || exit 0
+[[ ! -d /run/apcshow ]] || exit 0
+current=$(instance)
+[[ $current == "$id" ]] || exit 0
+systemctl is-active --quiet "$unit" || exit 0
+read -r uptime _ < /proc/uptime
+now=${uptime%.*}
+if [[ -f $stamp ]] && (( now - $(<"$stamp") < 600 )); then
+    echo "apcupsd still unresponsive, restart rate limited" >&2
+    exit 1
+fi
+echo "$now" > "$stamp"
+echo "Three apcaccess timeouts, requesting apcupsd restart"
+systemctl --job-mode=fail try-restart "$unit"
+sleep 5
+if ! probe; then
+    echo "No response after restart. Check apcupsd immediately." >&2
+    exit 1
+fi
+echo "apcupsd responds again"

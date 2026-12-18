@@ -54,6 +54,17 @@ fn status() -> Result<Value> {
     let out = Command::new("/usr/bin/timeout")
         .args(["5", "/usr/sbin/apcaccess", "status", "127.0.0.1:3551"])
         .output()?;
+    status_output(out)
+}
+
+fn status_output(out: std::process::Output) -> Result<Value> {
+    if out.status.code() == Some(124) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "No response from apcupsd within 5 seconds.",
+        )
+        .into());
+    }
     if !out.status.success() {
         return Err(format!(
             "Cannot connect to apcupsd.\n{}",
@@ -77,7 +88,12 @@ fn main() {
                 }
                 println!("{data}");
             }
-            Err(e) => println!("{}", json!({"error":e.to_string()})),
+            Err(e) => {
+                let timed_out = e
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|err| err.kind() == std::io::ErrorKind::TimedOut);
+                println!("{}", json!({"error":e.to_string(), "timedOut":timed_out}));
+            }
         }
     } else if let Err(e) = control::run(&args) {
         eprintln!("{e}");
@@ -88,6 +104,26 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn poll_timeout() {
+        use std::os::unix::process::ExitStatusExt;
+        let failure = |code| {
+            status_output(std::process::Output {
+                status: std::process::ExitStatus::from_raw(code << 8),
+                stdout: vec![],
+                stderr: b"connection refused".to_vec(),
+            })
+            .unwrap_err()
+        };
+        assert_eq!(
+            failure(124)
+                .downcast_ref::<std::io::Error>()
+                .unwrap()
+                .kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        assert!(failure(1).to_string().contains("connection refused"));
+    }
     #[test]
     fn usb() {
         let d=parse("MODEL : Smart-UPS 1000 \nSTATUS : ONLINE\nTIMELEFT : 71.0 Minutes\nBATTV : 27.0 Volts\nTONBATT : 0 Seconds\nMANDATE : 2015-03-08").unwrap();

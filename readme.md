@@ -10,6 +10,8 @@ Monitor an APC UPS from the Cinnamon panel, the desktop, or both. The panel appl
 
 APC Show was developed on Linux Mint with Cinnamon. The applet and desklet share one poll every 10 seconds and one history. Monitoring runs as your desktop user.
 
+If `apcaccess` times out after five seconds, APC Show retries once a minute to avoid piling up requests. Click **Retry** to check immediately. Normal polling resumes as soon as the command responds.
+
 1. Install Rust with Cargo, GNU Make, and `gettext` for `msgfmt`. Configure `apcupsd` for your UPS.
 2. Check that the local daemon returns a model and status.
 
@@ -81,6 +83,21 @@ Controls require utility power and depend on the UPS and driver.
 - **Self-test** starts a battery test. The expanded view shows the last reported result.
 - **Battery replacement** writes the replacement date (`BATTDATE`). The UPS manufacture date is a separate field (`MANDATE`).
 - **Alarm** offers on/off controls in USB mode. In Modbus mode, use the UPS front panel.
+
+## Optional apcupsd watchdog
+
+`make install` leaves this feature off. To install and enable the system timer independently of Cinnamon, run `make watchdog` from the project directory. It uses sudo and requires systemd, Bash, `flock`, `timeout` and `apcaccess`.
+
+The timer checks the local server at `127.0.0.1:3551` about once a minute. After three consecutive five-second timeouts, five seconds apart, it requests a restart of the same running `apcupsd` instance and checks for a response. Restart attempts are limited to one every ten minutes. A stopped service, a connection refusal, or a reply reporting `COMMLOST` or `ONBATT` does not trigger a restart. The watchdog shares the maintenance lock with APC Show and the Modbus setup script.
+
+**During a timeout the watchdog cannot tell whether the UPS is on battery.** Restarting briefly interrupts automatic shutdown protection. If the restart fails, check the journal and restore monitoring manually.
+
+```sh
+systemctl list-timers apcshow-watchdog.timer
+journalctl -u apcshow-watchdog.service -n 30
+```
+
+To disable future checks, run `sudo systemctl disable --now apcshow-watchdog.timer`. A check already in progress can finish.
 
 ## Missing input voltage or load
 

@@ -1,0 +1,11 @@
+[Unit]
+Description=Recover apcupsd after repeated local status timeouts
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/apcshow-watchdog
+TimeoutStartSec=4min
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes

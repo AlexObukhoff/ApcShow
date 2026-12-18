@@ -4,7 +4,7 @@ LOCALEDIR = $(HOME)/.local/share/locale
 DEST = $(HOME)/.local/share/cinnamon/applets/apcshow@AlexObukhoff
 DESKLET_DEST = $(HOME)/.local/share/cinnamon/desklets/apcshow-desklet@AlexObukhoff
 
-.PHONY: build install install-applet install-desklet control check
+.PHONY: build install install-applet install-desklet control watchdog check
 build:
 	cargo build --locked --release
 
@@ -31,10 +31,17 @@ install-applet install-desklet: build target/apcshow@AlexObukhoff.mo
 control: build
 	sudo install -D -o root -g root -m 755 target/release/apcshow /usr/local/libexec/apcshow
 
+watchdog:
+	sudo install -D -o root -g root -m 755 systemd/apcshow-watchdog /usr/local/libexec/apcshow-watchdog
+	sudo install -o root -g root -m 644 systemd/apcshow-watchdog.service systemd/apcshow-watchdog.timer /etc/systemd/system/
+	sudo systemctl daemon-reload
+	sudo systemctl enable --now apcshow-watchdog.timer
+
 check: target/apcshow@AlexObukhoff.mo
 	cargo test --locked
 	bash -n enable-modbus.sh
 	bash tests/modbus.sh
+	bash tests/watchdog.sh
 	node --check applet/applet.js
 	node --check applet/dashboard.js
 	node --check desklet/desklet.js
