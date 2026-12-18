@@ -1,0 +1,112 @@
+# APC Show for Cinnamon
+
+**English** · [Русский](readme.ru.md)
+
+APC Show puts your APC UPS battery charge and estimated runtime on the Cinnamon panel. Click the indicator for live voltage and load charts, or expand the view to review the last 24 hours and run maintenance tasks.
+
+![Expanded view with a load gauge, input voltage and load power charts, shown in Russian](preview.png)
+
+## Install
+
+APC Show was developed on Linux Mint with Cinnamon. The Cinnamon JavaScript applet calls a Rust program every 10 seconds. Monitoring runs as your desktop user.
+
+1. Install Rust with Cargo, GNU Make, and `gettext` for `msgfmt`. Configure `apcupsd` for your UPS.
+2. Check that the local daemon returns a model and status.
+
+   ```sh
+   /usr/sbin/apcaccess status 127.0.0.1:3551
+   ```
+
+3. From the project directory, build and install the applet.
+
+   ```sh
+   make install
+   ```
+
+4. Open **System Settings → Applets**, select **APC Show**, and click **+**.
+
+The applet lives in `~/.local/share/cinnamon/applets/apcshow@local`. To update it, run `make install` again and reload the applet. The [maintenance helper](#maintenance) is optional.
+
+## Choose a language
+
+Right-click the panel icon and open **Language**. Choose **Automatic**, **English**, or **Русский**. The change takes effect immediately and survives a restart. Automatic mode follows the first supported language in Cinnamon’s preferences and falls back to English.
+
+Cinnamon controls the language of its standard menu items and applet catalog. External tools may display diagnostics in their own language.
+
+## Read the dashboard
+
+Hover over the panel icon for battery voltage, the number of transfers to battery power, and the battery replacement date. Click it for the compact view. Choose **Details and controls** to expand it.
+
+| Reading | Meaning |
+| --- | --- |
+| Charge | Remaining battery charge (`BCHARGE`). |
+| Runtime left | Estimated minutes of battery operation at the current load (`TIMELEFT`). |
+| On battery | Seconds spent on battery during the current outage (`TONBATT`). |
+| Load | Percentage of rated load (`LOADPCT`). Each of the 20 segments represents 5 percentage points. Above 100%, the bar turns red and the number shows the actual percentage. |
+| Input voltage | Utility voltage (`LINEV`). If unavailable, the chart shows battery voltage (`BATTV`). |
+| Load power | Estimated output in watts, calculated as `LOADPCT × NOMPOWER / 100`. The ≈ symbol marks the estimate. Wall consumption can differ because of conversion losses and battery charging. |
+
+If the UPS omits `LOADPCT`, the load bar stays hidden. When watts are unavailable, the second chart shows load percentage or, if that is also unavailable, battery charge.
+
+### Charts and history
+
+Hover over either chart to see both readings at the same time. **Auto** fits the available history to the chart, up to 24 hours in the expanded view and one hour in the compact view. **15 min**, **1 hour**, **6 hours**, and **24 hours** show fixed periods ending now. Gaps longer than 25 seconds remain blank.
+
+The applet restores the last 24 hours from hourly files in `$XDG_CACHE_HOME/apcshow` (usually `~/.cache/apcshow`). It records timestamps, input and battery voltages, load power, load percentage, and charge. It removes expired files on startup and at the start of a new hour. Damaged records are skipped with a warning. New readings are saved even when restoration fails. Recording stops when the applet is disabled.
+
+### Notifications
+
+A five-second popup appears next to the panel icon when the UPS changes state or communication is lost or restored. It shows input voltage and load power on utility power, or charge and estimated runtime on battery. Click the icon to dismiss the popup and open the menu.
+
+The first poll is silent. Changes in readings alone do not trigger popups. A transition that reverses between two 10-second polls can go undetected.
+
+## Maintenance
+
+To enable controls, install `zenity` and `pkexec`. The helper requires systemd, `apctest`, and **apcupsd 3.14.14** with the USB or Modbus driver. Run this command from the project directory to install or update the root-owned helper at `/usr/local/libexec/apcshow`.
+
+```sh
+make control
+```
+
+**Save your work before starting a self-test.** The UPS briefly switches the load to battery power. Each operation requires confirmation and authorization. A temporary systemd service stops `apcupsd` to give `apctest` access to the UPS. The operation has a 90-second limit. If maintenance began stopping the daemon, `ExecStopPost` restarts it and checks for a UPS response. Recovery can take longer. If you see a recovery warning, check `systemctl status apcupsd` and `apcaccess` immediately. Automatic shutdown through `apcupsd` is unavailable while monitoring is stopped.
+
+Controls require utility power and depend on the UPS and driver.
+
+- **Self-test** starts a battery test. The expanded view shows the last reported result.
+- **Battery replacement** writes the replacement date (`BATTDATE`). The UPS manufacture date is a separate field (`MANDATE`).
+- **Alarm** offers on/off controls in USB mode. In Modbus mode, use the UPS front panel.
+
+## Missing input voltage or load
+
+On the Smart-UPS 1000 tested here (USB `051d:0003`, firmware `UPS 09.2 ID=18`), the USB HID driver reported battery voltage but omitted input voltage and load. Switching to Modbus over the same USB cable exposed `LINEV`, `LOADPCT`, and `NOMPOWER`. If you already see these fields, skip this section.
+
+1. Check that your model supports Modbus over USB. Enable it in the UPS advanced configuration menu, sometimes labeled **Ser + USB**. See the [apcupsd manual, MODBUS Driver](https://fossies.org/linux/apcupsd/doc/manual/manual.html).
+2. Check that `/etc/apcupsd/apcupsd.conf` contains `UPSCABLE usb`, `UPSTYPE usb`, and an empty `DEVICE` line. The script requires a serial number and refuses to overwrite an existing backup.
+3. With stable utility power, run the following commands. Restarting the daemon briefly interrupts monitoring.
+
+   ```sh
+   sudo ./enable-modbus.sh
+   apcaccess
+   ```
+
+The [script](enable-modbus.sh) backs up the configuration, changes only `UPSTYPE usb` to `UPSTYPE modbus`, and restarts the service. It checks the serial number, driver, online status, and all three readings. Both `BOOST ONLINE` (raising voltage) and `TRIM ONLINE` (lowering voltage) count as online. If verification fails, the script restores the backup and restarts the service.
+
+To return to USB after a successful switch, use the following commands **only if you have made no other configuration changes since the switch**. Otherwise, edit just `UPSTYPE` to preserve your changes.
+
+```sh
+sudo mv /etc/apcupsd/apcupsd.conf.before-apcshow /etc/apcupsd/apcupsd.conf
+sudo systemctl restart apcupsd
+apcaccess
+```
+
+## Troubleshooting and tests
+
+After a failed operation or interrupted driver switch, check the service and compare the raw readings with the Rust program’s JSON output.
+
+```sh
+systemctl status apcupsd
+apcaccess
+./target/release/apcshow
+```
+
+Run `make check` with Node.js and `cjs` installed to check syntax and run the Rust and applet tests. These checks do not send commands to your UPS.

@@ -129,11 +129,12 @@ function drawing(style, paint) {
     return area;
 }
 
-function powerIcon(charge) {
-    const battery = charge !== undefined;
+function powerIcon(readCharge) {
+    const battery = readCharge !== undefined;
     return drawing(battery ? 'width: 76px; height: 34px;' : 'width: 20px; height: 24px;', cr => {
         cr.setSourceRGB(.39,.89,.71);
         if (battery) {
+            const charge = readCharge();
             cr.setLineWidth(4);
             cr.rectangle(2,2,65,30);
             cr.stroke();
@@ -149,8 +150,9 @@ function powerIcon(charge) {
     });
 }
 
-function loadBar(load) {
+function loadBar(readLoad) {
     return drawing('height: 14px;', (cr,w,h) => {
+        const load = readLoad();
         const pitch = (w+3)/20;
         for (let i=0; i<20; i++) {
             const x = Math.round(i*pitch);
@@ -183,14 +185,33 @@ function timeScale(axis) {
     });
 }
 
+const MAX_GAP_MS = 25000;
+
+function lowerBound(points, time) {
+    let lo = 0, hi = points.length;
+    while (lo < hi) {
+        const mid = Math.floor((lo+hi)/2);
+        if (points[mid].time < time) lo = mid+1;
+        else hi = mid;
+    }
+    return lo;
+}
+
 function timeline(history, period, now, auto = false) {
-    const points = history.filter(p => p.time >= now - period && p.time <= now);
-    const end = auto && points.length ? points[points.length-1].time : now;
-    const start = auto && points.length > 1 ? points[0].time : end - period;
     const areas = [];
     let selected;
+    const axis = {areas, hover, update, get selected() {return selected;}};
+
+    function update(samples, time) {
+        const points = samples.filter(p => p.time >= time-period && p.time <= time);
+        axis.points = points;
+        axis.end = auto && points.length ? points[points.length-1].time : time;
+        axis.start = auto && points.length > 1 ? points[0].time : axis.end-period;
+        selected = undefined;
+    }
 
     function hover(actor) {
+        const {points,start,end} = axis;
         let next;
         if (actor.hover && actor.width > 6) {
             const [px,py] = global.get_pointer();
@@ -198,12 +219,11 @@ function timeline(history, period, now, auto = false) {
             if (ok) {
                 const msPerPixel = (end-start)/(actor.width-6);
                 const target = start + (x-3)*msPerPixel;
-                let i = 0;
-                while (i < points.length && points[i].time < target) i++;
+                const i = lowerBound(points,target);
                 const left = points[i-1], right = points[i];
                 const closest = !right || (left && target-left.time < right.time-target) ? left : right;
-                const connected = left && right && right.time-left.time <= 25000;
-                if (closest && (connected || Math.abs(target-closest.time) <= 5*msPerPixel))
+                const connected = left && right && right.time-left.time <= MAX_GAP_MS;
+                if (closest && (connected || Math.abs(target-closest.time) <= Math.min(5*msPerPixel,MAX_GAP_MS/2)))
                     next = closest;
             }
         }
@@ -213,7 +233,8 @@ function timeline(history, period, now, auto = false) {
         }
         return false;
     }
-    return {points, start, end, areas, hover, get selected() {return selected;}};
+    update(history,now);
+    return axis;
 }
 
 function graph(axis, key, color, height, formatValue, digits = 1) {
@@ -221,21 +242,24 @@ function graph(axis, key, color, height, formatValue, digits = 1) {
     axis.areas.push(area);
     area.connect('motion-event', axis.hover);
     area.connect('notify::hover', axis.hover);
-    const points = axis.points.filter(p => Number.isFinite(p[key]));
-    const values = points.map(p => p[key]);
-    const min = Math.min(...values), max = Math.max(...values);
-    const step = 10 ** -digits;
-    const margin = Math.max(step,(max-min)*.2);
-    const lo = Math.max(0, Math.floor((min-margin)/step)*step);
-    const hi = Math.ceil((max+margin)/step)*step;
+    let background, points, lo, hi;
+    function update() {
+        points = axis.points.filter(p => Number.isFinite(p[key]));
+        const values = points.map(p => p[key]);
+        const min = Math.min(...values), max = Math.max(...values);
+        const step = 10 ** -digits;
+        const margin = Math.max(step,(max-min)*.2);
+        lo = Math.max(0, Math.floor((min-margin)/step)*step);
+        hi = Math.ceil((max+margin)/step)*step;
+        background = null;
+    }
+    update();
     const rgb = color.slice(1).match(/../g).map(hex => parseInt(hex,16)/255);
-    let background;
     area.connect('repaint', actor => {
         const [w,h] = actor.get_surface_size();
         const xAt = p => 3 + (w-6)*(p.time-axis.start)/(axis.end-axis.start);
         const edge = 6 * global.ui_scale;
         const yAt = p => edge + (h-2*edge)*(hi-p[key])/(hi-lo);
-        // Reuse the plotted day of samples while the pointer moves.
         if (!background || background.getWidth() !== w || background.getHeight() !== h) {
             background = new Cairo.ImageSurface(Cairo.Format.ARGB32,w,h);
             const cr = new Cairo.Context(background);
@@ -244,28 +268,27 @@ function graph(axis, key, color, height, formatValue, digits = 1) {
             cr.fill();
             cr.setLineWidth(2);
             cr.setLineJoin(Cairo.LineJoin.ROUND);
-            // Close each continuous segment separately so gaps stay empty.
-            let first = 0;
+            let segmentStart = 0;
             for (let i=0; i<points.length; i++) {
                 const p = points[i], x = xAt(p), y = yAt(p);
-                if (i === first) cr.moveTo(x,y);
+                if (i === segmentStart) cr.moveTo(x,y);
                 else cr.lineTo(x,y);
-                if (points[i+1] && points[i+1].time-p.time <= 25000) continue;
+                if (points[i+1] && points[i+1].time-p.time <= MAX_GAP_MS) continue;
                 cr.setSourceRGB(...rgb);
-                if (i !== first) {
+                if (i !== segmentStart) {
                     cr.strokePreserve();
                     cr.lineTo(x,h-edge);
-                    cr.lineTo(xAt(points[first]),h-edge);
+                    cr.lineTo(xAt(points[segmentStart]),h-edge);
                     cr.setSourceRGBA(...rgb,.13);
                     cr.fill();
                 }
-                if (i === first || i === points.length-1) {
+                if (i === segmentStart || i === points.length-1) {
                     cr.newPath();
                     cr.arc(x,y,3,0,Math.PI*2);
                     cr.setSourceRGB(...rgb);
                     cr.fill();
                 }
-                first = i+1;
+                segmentStart = i+1;
             }
             cr.$dispose();
         }
@@ -300,7 +323,7 @@ function graph(axis, key, color, height, formatValue, digits = 1) {
         }
         cr.$dispose();
     });
-    return {area, lo, hi};
+    return {area, update, get lo() {return lo;}, get hi() {return hi;}};
 }
 
 class ApcShow extends Applet.TextIconApplet {
@@ -391,7 +414,7 @@ class ApcShow extends Applet.TextIconApplet {
     refresh() {
         if (this.polling) return;
         this.polling = true;
-        execute([this.binary, this.history.length ? '--poll' : '--restore'], (ok, text) => {
+        execute([this.binary, this.restored ? '--poll' : '--restore'], (ok, text) => {
             this.polling = false;
             if (this.removed) return;
             try {
@@ -402,13 +425,24 @@ class ApcShow extends Applet.TextIconApplet {
             const d = this.data;
             const now = d.time || Date.now();
             if (d.history) {
+                if (this.history.length) {
+                    d.history.length = lowerBound(d.history,this.history[0].time);
+                    d.history.push(...this.history);
+                }
                 this.history = d.history;
+                this.restored = true;
                 delete d.history;
             }
-            this.history = this.history.filter(p => p.time >= now-86400000 && p.time < now);
-            if (!d.error) this.history.push({...d, time: now});
+            const start = lowerBound(this.history,now-86400000);
+            const end = lowerBound(this.history,now);
+            if (start || end < this.history.length) this.history = this.history.slice(start,end);
+            if (!d.error) {
+                const {line,battery,watts,load,charge} = d;
+                this.history.push({time:now,line,battery,watts,load,charge});
+            }
+            this.servicing = !!d.error && GLib.file_test('/run/apcshow/restart',GLib.FileTest.EXISTS);
             this.updatePanel();
-            if (!(this.servicing && d.error)) {
+            if (!this.servicing) {
                 const previous = this.lastStatus;
                 const notice = statusNotice(previous,d);
                 this.lastStatus = d;
@@ -426,24 +460,50 @@ class ApcShow extends Applet.TextIconApplet {
         const details = [d.model+' · '+tr(d.label), tr('Battery')+'  '+fmt(d.battery,' '+tr('V'),1),
             tr('Transfers to battery')+'  '+fmt(d.transfers,''), tr('Battery replacement')+'  '+(d.date || '—')];
         if (d.driver === 'MODBUS UPS Driver') details.push(tr('Adjust the alarm on the UPS panel'));
-        this.set_applet_tooltip(translatedLines(d.error || d.historyError || details.join('\n')));
+        this.set_applet_tooltip(translatedLines(d.error || d.historyError || d.restoreError || details.join('\n')));
         if (this.menu.isOpen) this.render();
     }
 
     render() {
         const d = this.data, big = this.expanded, card = this.card;
+        const controlsAvailable = big && d.controls && GLib.file_test(helper,GLib.FileTest.IS_EXECUTABLE);
+        const layout = JSON.stringify([language,big,this.span,d.error,this.servicing,d.model,d.status,
+            d.online,d.controls,controlsAvailable,d.driver,d.test,d.alarm,d.line != null,d.watts != null,
+            d.load != null,d.load > 100,!!d.historyError,!!d.restoreError]);
+        const now = Date.now();
+        if (this.layout === layout) {
+            if (!d.error) {
+                this.axis.update(this.history,now);
+                for (const update of this.updates) update(d);
+                const hovered = this.axis.areas.find(area => area.hover);
+                if (hovered) this.axis.hover(hovered);
+            }
+            return;
+        }
+        this.layout = layout;
+        this.updates = [];
+        this.axis = null;
         card.destroy_all_children();
         card.set_style_class_name(big ? 'apc-card' : 'apc-card apc-compact');
         card.set_style('width: '+(big ? 484 : 324)+'px;');
         const add = actor => card.add_actor(actor);
         if (d.error) {
-            add(label(this.busy ? tr('UPS maintenance') : 'APC Show', mint, 18));
+            add(label(this.servicing ? tr('UPS maintenance') : 'APC Show', mint, 18));
             const msg = label(translatedLines(d.error), muted);
             msg.clutter_text.line_wrap = true;
             add(msg);
             add(button(tr('Retry'), () => this.refresh()));
             return;
         }
+        const live = (value,...style) => {
+            const actor = label(value(d),...style);
+            this.updates.push(data => actor.set_text(value(data)));
+            return actor;
+        };
+        const redraw = area => {
+            this.updates.push(() => area.queue_repaint());
+            return area;
+        };
         const title = new St.BoxLayout({style_class: 'apc-row'});
         if (big) title.add(powerIcon(), {y_fill:false, y_align:St.Align.MIDDLE});
         title.add(label(d.model,'white',big ? 21 : 19,true));
@@ -451,26 +511,26 @@ class ApcShow extends Applet.TextIconApplet {
 
         if (big) {
             const metrics = new St.BoxLayout({style_class:'apc-metrics'});
-            for (const [name,value] of [[tr('Charge'),fmt(d.charge,'%')],[tr('Runtime left'),fmt(d.minutes,' '+tr('min'))],
-                                        [tr('On battery'),fmt(d.onBattery,' '+tr('s'))]]) {
+            for (const [name,key,unit] of [[tr('Charge'),'charge','%'],[tr('Runtime left'),'minutes',' '+tr('min')],
+                                          [tr('On battery'),'onBattery',' '+tr('s')]]) {
                 const col = new St.BoxLayout({vertical:true,style:'width: 152px; spacing: 3px;'});
                 col.add_actor(label(name,muted));
-                col.add_actor(label(value,'white',26,true));
+                col.add_actor(live(data => fmt(data[key],unit),'white',26,true));
                 metrics.add_actor(col);
             }
             add(metrics);
         } else {
             const charge = new St.BoxLayout({style_class:'apc-metrics'});
-            charge.add_actor(powerIcon(d.charge ?? 0));
-            charge.add_actor(label(fmt(d.charge,'%'),'white',27,true));
-            add(row(charge,label(fmt(d.minutes,' '+tr('min')),'white',26,true)));
+            charge.add_actor(redraw(powerIcon(() => this.data.charge ?? 0)));
+            charge.add_actor(live(data => fmt(data.charge,'%'),'white',27,true));
+            add(row(charge,live(data => fmt(data.minutes,' '+tr('min')),'white',26,true)));
         }
 
         if (Number.isFinite(d.load)) {
             const load = new St.BoxLayout({style_class:'apc-row'});
             load.add(label(tr('Load'),muted),{y_fill:false,y_align:St.Align.MIDDLE});
-            load.add(label(fmt(d.load,'%',1),d.load > 100 ? '#ff8383' : blue,16,true));
-            load.add(loadBar(d.load),{expand:true,x_fill:true,y_fill:false,y_align:St.Align.MIDDLE});
+            load.add(live(data => fmt(data.load,'%',1),d.load > 100 ? '#ff8383' : blue,16,true));
+            load.add(redraw(loadBar(() => this.data.load)),{expand:true,x_fill:true,y_fill:false,y_align:St.Align.MIDDLE});
             add(load);
         }
         if (big) {
@@ -483,31 +543,39 @@ class ApcShow extends Applet.TextIconApplet {
 
         const auto = !big || this.span === 0;
         const minutes = big ? (this.span || 1440) : 60;
-        const axis = timeline(this.history,minutes*60000,Date.now(),auto);
+        const axis = this.axis = timeline(this.history,minutes*60000,now,auto);
         const plot = (key,name,unit,color,digits,showTime = false) => {
             const formatValue = v => (key==='watts' ? '≈ ' : '') + fmt(v,unit,digits);
-            const {area,lo,hi} = graph(axis,key,color,big ? 78 : 64,formatValue,digits);
+            const series = graph(axis,key,color,big ? 78 : 64,formatValue,digits);
+            this.updates.push(series.update);
+            const area = redraw(series.area);
             const section = new St.BoxLayout({vertical:true,style_class:'apc-chart'});
             section.add_actor(row(label(name,big ? 'white' : muted,big ? 16 : 15,big),
-                label(formatValue(d[key]),color,big ? 18 : 16,true)));
+                live(data => formatValue(data[key]),color,big ? 18 : 16,true)));
             if (big) {
                 const chart = new St.BoxLayout({style_class:'apc-row'});
-                chart.add_actor(drawing('width: 36px;', (cr,w,h) => {
+                chart.add_actor(redraw(drawing('width: 36px;', (cr,w,h) => {
                     cr.moveTo(0,11);
-                    cr.showText(fmt(hi,'',digits));
+                    cr.showText(fmt(series.hi,'',digits));
                     cr.moveTo(0,h-2);
-                    cr.showText(fmt(lo,'',digits));
-                }));
+                    cr.showText(fmt(series.lo,'',digits));
+                })));
                 chart.add(area,{expand:true,x_fill:true});
                 section.add_actor(chart);
             } else section.add_actor(area);
             if (showTime) {
-                if (auto && axis.points.length < 2) section.add_actor(label(tr('Collecting data…'),muted,13));
-                else if (big) section.add_actor(timeScale(axis));
-                else {
-                    const start = GLib.DateTime.new_from_unix_local(Math.floor(axis.start/1000));
-                    section.add_actor(row(label(start.format('%H:%M'),muted,13),label(tr('now'),muted,13)));
-                }
+                const wait = label(tr('Collecting data…'),muted,13);
+                const scale = big ? redraw(timeScale(axis)) : row(
+                    live(() => GLib.DateTime.new_from_unix_local(Math.floor(axis.start/1000)).format('%H:%M'),muted,13),
+                    label(tr('now'),muted,13));
+                section.add_actor(wait);
+                section.add_actor(scale);
+                const showScale = () => {
+                    wait.visible = auto && axis.points.length < 2;
+                    scale.visible = !wait.visible;
+                };
+                showScale();
+                this.updates.push(showScale);
             }
             add(section);
         };
@@ -519,13 +587,14 @@ class ApcShow extends Applet.TextIconApplet {
 
         const footer = new St.BoxLayout({vertical:true,style_class:'apc-footer'});
         if (d.historyError) footer.add_actor(label(tr('Could not save history'),'#ffbe68',13));
+        if (d.restoreError) footer.add_actor(label(tr('Some history records could not be read'),'#ffbe68',13));
         const toggle = () => { this.expanded = !big; this.render(); };
         const controls = [];
         if (big) {
             footer.add_actor(row(label(tr('Last self-test'),muted),label(d.test ? tr(d.test) : tr('No data'),muted)));
             if (d.line == null || d.watts == null)
                 footer.add_actor(label(tr('Input and power require LINEV, LOADPCT and NOMPOWER'),muted,13));
-            if (d.online && GLib.file_test(helper,GLib.FileTest.IS_EXECUTABLE)) {
+            if (controlsAvailable) {
                 controls.push(button(tr('Self-test'),()=>this.action('test',tr('Start a self-test')),'apc-primary'),
                     button(tr('Battery replacement'),()=>this.action('date',tr('Save battery replacement date'))));
                 if (d.driver === 'USB UPS Driver') {
@@ -533,8 +602,12 @@ class ApcShow extends Applet.TextIconApplet {
                         button(tr('Off'),()=>this.action('mute',tr('Disable the alarm'))),
                         button(tr('On'),()=>this.action('sound',tr('Enable the alarm')))));
                 }
-            } else footer.add_actor(label(d.online ? tr('Run make control in the project folder to enable controls') :
-                tr('Controls are available when the UPS is ONLINE'),muted,13));
+            } else {
+                const reason = !d.online ? tr('Controls are available when the UPS is ONLINE') :
+                    !d.controls ? tr('Requires ONLINE status and apcupsd 3.14.14 over USB or Modbus') :
+                    tr('Run make control in the project folder to enable controls');
+                footer.add_actor(label(reason,muted,13));
+            }
         }
         controls.push(button(big ? tr('Collapse  ↑') : tr('Details and controls  ↓'),toggle));
         footer.add_actor(buttonRow(controls));
@@ -547,16 +620,14 @@ class ApcShow extends Applet.TextIconApplet {
         this.busy = true;
         const confirm = (ok,date) => {
             if (!ok) {this.busy = false; return;}
-            const message = title+(date ? ' '+date : '')+'?\n'+tr('apcupsd monitoring will pause for up to 90 seconds.')+
+            const message = title+(date ? ' '+date : '')+'?\n'+tr('Monitoring will pause. The operation has a 90-second limit. Restarting apcupsd may take longer.')+
                 (op === 'test' ? '\n'+tr('The self-test switches the load to battery power. Save your work.') : '');
             execute(['/usr/bin/zenity','--question','--title=APC Show','--default-cancel',
                 '--ok-label='+tr('Continue'),'--cancel-label='+tr('Cancel'),'--no-markup','--text='+message], approved => {
                 if (!approved) {this.busy = false; return;}
                 const args = ['/usr/bin/pkexec',helper,op];
                 if (date) args.push(date);
-                this.servicing = true;
                 execute(args, (success,output) => {
-                    this.servicing = false;
                     this.busy = false;
                     if (!this.removed) this.refresh();
                     execute(['/usr/bin/zenity',success ? '--info' : '--error','--no-markup',

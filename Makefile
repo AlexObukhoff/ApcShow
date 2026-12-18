@@ -22,6 +22,7 @@ control: build
 check: target/apcshow@local.mo
 	cargo test --locked
 	bash -n enable-modbus.sh
+	bash tests/modbus.sh
 	node --check applet/applet.js
 	cjs tests/hover.js
 	cjs tests/notifications.js

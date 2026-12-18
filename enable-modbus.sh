@@ -4,7 +4,11 @@ export PATH=/usr/sbin:/usr/bin
 conf=/etc/apcupsd/apcupsd.conf
 backup=$conf.before-apcshow
 exec 9>/run/apcshow-modbus.lock
-flock -n 9
+# RuntimeDirectory spans the handoff from apctest to ExecStopPost.
+if ! flock -n 9 || [[ -d /run/apcshow ]]; then
+    echo "Уже выполняется обслуживание ИБП" >&2
+    exit 1
+fi
 if [[ $EUID != 0 || -e $backup || -L $backup ]] ||
    ! grep -qx 'UPSCABLE usb' "$conf" || ! grep -qx 'UPSTYPE usb' "$conf" ||
    ! grep -qx 'DEVICE' "$conf"; then

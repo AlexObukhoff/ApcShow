@@ -1,4 +1,3 @@
-// Run the applet's drawing callback with native Cairo and a simulated pointer.
 const Cairo = imports.cairo;
 const {GLib} = imports.gi;
 const [,source] = GLib.file_get_contents('applet/applet.js');
@@ -38,7 +37,7 @@ for (const height of [64,78]) {
     }
     for (const area of [a,b]) {
         area.hover = true;
-        for (const [px,index] of [[3,0],[29,0],[42,1],[200,null],[365,2]]) {
+        for (const [px,index] of [[3,0],[29,0],[33,1],[42,1],[200,null],[365,2]]) {
             pointer = px;
             area['motion-event'](area);
             if (index === null) {
@@ -57,7 +56,6 @@ for (const height of [64,78]) {
     if (short.points.length !== 1 || short.start >= short.end) throw Error('Single point');
 }
 
-// A short history must occupy different widths at each fixed scale.
 const now = 86400000;
 const samples = [{time:now-150000,v:201},{time:now,v:207}];
 for (const minutes of [15,60,360,1440]) {
@@ -84,21 +82,36 @@ for (const minutes of [15,60,360,1440]) {
 }
 
 for (const charge of [undefined,0,50,100]) {
-    const icon = powerIcon(charge);
+    const icon = powerIcon(charge === undefined ? undefined : () => charge);
     icon.height = 34;
     icon.queue_repaint();
 }
 
-// At 357 px each segment is 15 px wide, with 3 px gaps.
-for (const [load,filled] of [[0,0],[12.5,37.5],[100,300],[110,300]]) {
-    const bar = loadBar(load);
-    let width = 0;
-    bar.get_surface_size = () => [357,14];
-    bar.get_context = () => ({
-        scale(){}, selectFontFace(){}, setFontSize(){}, fill(){}, $dispose(){},
-        setSourceRGB(r) { this.active = r > .5; },
-        rectangle(x,y,w) { if (this.active) width += w; }
-    });
+imports.gi.versions.Gdk = '3.0';
+const {Gdk} = imports.gi;
+const segment = 16, gap = 3, width = 20*(segment+gap)-gap;
+function pixels(load) {
+    const bar = loadBar(() => load);
+    const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32,width,14);
+    bar.get_surface_size = () => [width,14];
+    bar.get_context = () => new Cairo.Context(surface);
     bar.queue_repaint();
-    if (width !== filled) throw Error('Wrong load bar width for '+load+'%');
+    return Gdk.pixbuf_get_from_surface(surface,0,7,width,1).get_pixels();
+}
+const empty = pixels(0);
+for (const [load,filled] of [[12.5,40],[100,320],[110,320]]) {
+    const row = pixels(load);
+    for (let x=0; x<width; x++) {
+        const i = x*4, offset = x%(segment+gap);
+        const active = offset < segment && Math.floor(x/(segment+gap))*segment+offset < filled;
+        const changed = row[i] !== empty[i] || row[i+1] !== empty[i+1] || row[i+2] !== empty[i+2];
+        if (changed !== active) throw Error('Wrong fill at '+x+' for '+load+'%');
+    }
+}
+
+for (const gap of [24999,25000,25001,600000]) {
+    const axis = timeline([{time:now/2-gap/2},{time:now/2+gap/2}],now,now);
+    pointer = 183;
+    axis.hover({hover:true,width:366,transform_stage_point:x => [true,x]});
+    if (!!axis.selected !== (gap <= 25000)) throw Error('Wrong tooltip in gap: '+gap);
 }

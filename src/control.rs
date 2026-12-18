@@ -2,6 +2,9 @@ use crate::{status, Result};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 
+const RESTART_MARKER: &str = "/run/apcshow/restart";
+const RECOVERY_WARNING: &str = "UPS monitoring has not been confirmed. Check apcupsd immediately.";
+
 fn battery_date(date: &str) -> Result<String> {
     if date.len() != 10
         || !date.bytes().all(|b| b.is_ascii_digit() || b == b'-')
@@ -23,11 +26,31 @@ fn battery_date(date: &str) -> Result<String> {
     Ok(format!("{}/{}/{}", &date[5..7], &date[8..], &date[..4]))
 }
 
+pub fn supported(data: &serde_json::Value) -> bool {
+    data["online"] == true
+        && data["version"]
+            .as_str()
+            .is_some_and(|v| v.starts_with("3.14.14 "))
+        && matches!(
+            data["driver"].as_str(),
+            Some("USB UPS Driver" | "MODBUS UPS Driver")
+        )
+}
+
 pub fn run(args: &[String]) -> Result<()> {
     let (managed, args) = match args.split_first() {
         Some((s, rest)) if s == "service" => (true, rest),
         _ => (false, args),
     };
+    if managed {
+        if std::env::var("RUNTIME_DIRECTORY").as_deref() != Ok("/run/apcshow") {
+            return Err("Maintenance service required".into());
+        }
+        if matches!(args, [op] if op == "recover") {
+            return recover();
+        }
+    }
+    let alarm = matches!(args, [op] if op == "mute" || op == "sound");
     let (option, menu, prompt, answer) = match args {
         [op] if op == "test" => ("2", "2)  Perform self-test", "", "".to_owned()),
         [op, date] if op == "date" => (
@@ -36,7 +59,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "(MM/DD/YYYY), blank to quit: ",
             battery_date(date)?,
         ),
-        [op] if op == "mute" || op == "sound" => (
+        [op] if alarm => (
             "6",
             "6)  View/Change alarm behavior",
             "Your choice: ",
@@ -60,36 +83,31 @@ pub fn run(args: &[String]) -> Result<()> {
                 "-p",
                 "WorkingDirectory=/run/apcshow",
                 "-p",
-                "ExecStopPost=/usr/bin/systemctl start apcupsd.service",
+                "ExecStopPost=/usr/local/libexec/apcshow service recover",
+                "/usr/bin/flock",
+                "-n",
+                "/run/apcshow-modbus.lock",
                 "/usr/local/libexec/apcshow",
                 "service",
             ])
             .args(args)
             .status()?;
         if !result.success() {
+            if status().is_err() {
+                return Err(RECOVERY_WARNING.into());
+            }
             return Err("Operation failed. Check the apcupsd service.".into());
         }
         return Ok(());
     }
-    if std::env::var("RUNTIME_DIRECTORY").as_deref() != Ok("/run/apcshow") {
-        return Err("Maintenance service required".into());
-    }
     let data = status()?;
-    if data["online"] != true
-        || !data["version"]
-            .as_str()
-            .unwrap_or("")
-            .starts_with("3.14.14 ")
-        || !matches!(
-            data["driver"].as_str(),
-            Some("USB UPS Driver" | "MODBUS UPS Driver")
-        )
-    {
+    if !supported(&data) {
         return Err("Requires ONLINE status and apcupsd 3.14.14 over USB or Modbus".into());
     }
-    if option == "6" && data["driver"] != "USB UPS Driver" {
+    if alarm && data["driver"] != "USB UPS Driver" {
         return Err("In Modbus mode, adjust the alarm on the UPS panel".into());
     }
+    std::fs::File::create(RESTART_MARKER)?;
     if !Command::new("/usr/bin/systemctl")
         .args(["stop", "apcupsd.service"])
         .status()?
@@ -115,6 +133,71 @@ pub fn run(args: &[String]) -> Result<()> {
         return Err("apctest failed".into());
     }
     Ok(())
+}
+
+fn recover() -> Result<()> {
+    if !std::path::Path::new(RESTART_MARKER).try_exists()? {
+        return Ok(());
+    }
+    if Command::new("/usr/bin/flock")
+        .args([
+            "/run/apcshow-modbus.lock",
+            "/usr/bin/systemctl",
+            "start",
+            "apcupsd.service",
+        ])
+        .status()?
+        .success()
+    {
+        for _ in 0..3 {
+            if status().is_ok() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+    Err(RECOVERY_WARNING.into())
+}
+
+fn confirmed(result: &str, answer: &str) -> bool {
+    if [
+        "FAILED",
+        "don't know",
+        "DID NOT COMPLETE",
+        "Invalid date",
+        "ERROR",
+        "Illegal response",
+        "TIMEOUT",
+    ]
+    .iter()
+    .any(|message| result.contains(message))
+    {
+        return false;
+    }
+    match answer {
+        "" => matches!(
+            result
+                .rsplit_once("Result of last self test: ")
+                .map(|(_, value)| value.trim()),
+            Some("PASSED" | "PASSED (PROTOCOL)" | "PASSED (LOCAL UI)" | "PASSED (INTERNAL)")
+        ),
+        "D" | "E" => result
+            .rsplit_once("New alarm setting:")
+            .is_some_and(|(_, value)| {
+                value.trim().eq_ignore_ascii_case(if answer == "D" {
+                    "disabled"
+                } else {
+                    "enabled"
+                })
+            }),
+        date => result
+            .split_once("Writing new date...")
+            .is_some_and(|(_, reply)| {
+                let reply = reply.trim();
+                reply.starts_with("SUCCESS")
+                    && reply.ends_with(&format!("Current battery date: {date}"))
+            }),
+    }
 }
 
 fn interact(
@@ -146,12 +229,7 @@ fn interact(
                 writeln!(writer, "Q")?;
                 let result = text.split("1)  Test kill").next().unwrap().trim();
                 println!("{result}");
-                if !answered
-                    || result.contains("FAILED")
-                    || result.contains("don't know")
-                    || result.contains("DID NOT COMPLETE")
-                    || result.contains("Invalid date")
-                {
+                if !answered || !confirmed(result, answer) {
                     return Err("The UPS did not confirm the operation".into());
                 }
                 return Ok(());
@@ -171,6 +249,45 @@ mod tests {
             assert!(battery_date(bad).is_err())
         }
     }
+    #[test]
+    fn command_results() {
+        for (text, ok) in [
+            ("Result of last self test: PASSED", true),
+            ("Result of last self test: PASSED (PROTOCOL)", true),
+            ("Result of last self test: FAILED", false),
+            ("ERROR READING STATUS", false),
+            ("INITIATED", false),
+            ("TEST DID NOT COMPLETE", false),
+            ("UNKNOWN", false),
+        ] {
+            let reply = format!(
+                "2)  Perform self-test\n Q) Quit\n{text}\n1)  Test kill UPS power\n Q) Quit"
+            );
+            let mut keys = vec![];
+            assert_eq!(
+                interact(
+                    &mut reply.as_bytes(),
+                    &mut keys,
+                    "2",
+                    "2)  Perform self-test",
+                    "",
+                    ""
+                )
+                .is_ok(),
+                ok
+            );
+            assert_eq!(keys, b"2\nQ\n");
+        }
+        assert!(!confirmed("Writing new date...SUCCESS", "01/02/2025"));
+        assert!(confirmed("Writing new date...SUCCESS\nWaiting for change to take effect...SUCCESS\nCurrent battery date: 01/02/2025", "01/02/2025"));
+        assert!(!confirmed(
+            "Writing new date...SUCCESS\nCurrent battery date: 01/01/2025",
+            "01/02/2025"
+        ));
+        assert!(!confirmed("New alarm setting: ENABLED", "D"));
+        assert!(confirmed("New alarm setting: ENABLED", "E"));
+    }
+
     #[test]
     fn alarm_menu() {
         let mut keys = vec![];

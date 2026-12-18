@@ -69,6 +69,7 @@ fn main() {
     if args.is_empty() || matches!(args.as_slice(), [op] if op == "--poll" || op == "--restore") {
         match status() {
             Ok(mut data) => {
+                data["controls"] = control::supported(&data).into();
                 if let Some(op) = args.first() {
                     if let Err(e) = history::record(&mut data, op == "--restore") {
                         data["historyError"] = e.to_string().into();
@@ -98,6 +99,28 @@ mod tests {
         }
     }
     #[test]
+    fn controls() {
+        for (driver, version, status, expected) in [
+            ("USB UPS Driver", "3.14.14 (Debian)", "ONLINE", true),
+            (
+                "MODBUS UPS Driver",
+                "3.14.14 (Debian)",
+                "BOOST ONLINE",
+                true,
+            ),
+            ("Other", "3.14.14 (Debian)", "ONLINE", false),
+            ("USB UPS Driver", "3.14.140 (Debian)", "ONLINE", false),
+            ("USB UPS Driver", "3.14.14 (Debian)", "ONBATT", false),
+        ] {
+            let d = parse(&format!(
+                "STATUS : {status}\nVERSION : {version}\nDRIVER : {driver}"
+            ))
+            .unwrap();
+            assert_eq!(control::supported(&d), expected);
+        }
+    }
+
+    #[test]
     fn regulated_mains() {
         let d = parse("STATUS   : BOOST ONLINE \nLINEV    : 208.8 Volts\nLOADPCT  : 12.3 Percent\nNOMPOWER : 700 Watts").unwrap();
         assert_eq!(d["online"], true);
@@ -108,7 +131,13 @@ mod tests {
         );
         assert_eq!(d["line"], 208.8);
         assert!((d["watts"].as_f64().unwrap() - 86.1).abs() < 0.001);
-        assert_eq!(parse("STATUS : TRIM ONLINE").unwrap()["online"], true);
+        let trim = parse("STATUS : TRIM ONLINE").unwrap();
+        assert_eq!(trim["online"], true);
+        assert_eq!(trim["status"], "ONLINE TRIM");
+        assert_eq!(trim["label"], "Utility · Trim");
+        assert_eq!(d["label"], "Utility · Boost");
+        assert_eq!(parse("STATUS : ONLINE").unwrap()["label"], "Utility power");
+        assert_eq!(parse("STATUS : ONBATT").unwrap()["label"], "Battery power");
         for flags in ["ONBATT", "ONLINE LOWBATT", "REPLACEBATT ONLINE", "BOOST"] {
             assert_eq!(
                 parse(&format!("STATUS : {flags}")).unwrap()["online"],
