@@ -1,0 +1,122 @@
+mod control;
+mod history;
+use serde_json::{json, Value};
+use std::{collections::HashMap, error::Error, process::Command};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+fn parse(raw: &str) -> Result<Value> {
+    let fields: HashMap<_, _> = raw
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(k, v)| (k.trim(), v.trim()))
+        .collect();
+    let get = |key: &str| fields.get(key).copied();
+    let number = |key| {
+        get(key)?
+            .split_whitespace()
+            .next()?
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.)
+    };
+    let status = get("STATUS").ok_or("Нет поля STATUS")?;
+    let has = |flag| status.split_whitespace().any(|s| s == flag);
+    if has("COMMLOST") || has("SLAVE_DOWN") || status.is_empty() {
+        return Err("Потеряна связь с ИБП".into());
+    }
+    let (label, color, online) = match status.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["ONLINE"] => ("От сети", "#68e2b2", true),
+        ["BOOST", "ONLINE"] | ["ONLINE", "BOOST"] => ("От сети · Повышение", "#ffbe68", true),
+        ["TRIM", "ONLINE"] | ["ONLINE", "TRIM"] => ("От сети · Понижение", "#ffbe68", true),
+        _ if has("LOWBATT") => ("Низкий заряд", "#ff8383", false),
+        _ if has("ONBATT") => ("От батареи", "#ffbe68", false),
+        _ if has("REPLACEBATT") => ("Замените батарею", "#ff8383", false),
+        _ => (status, "#ffbe68", false),
+    };
+    let load = number("LOADPCT");
+    let watts = load
+        .zip(number("NOMPOWER").filter(|p| *p > 0.))
+        .map(|(l, p)| l * p / 100.);
+    Ok(json!({
+        "model":get("MODEL").unwrap_or("APC"), "driver":get("DRIVER"),
+        "label":label,"color":color,"online":online,
+        "charge":number("BCHARGE"),"minutes":number("TIMELEFT"),
+        "battery":number("BATTV"),"line":number("LINEV"),"load":load,"watts":watts,
+        "test":get("SELFTEST"),"date":get("BATTDATE"),"alarm":get("ALARMDEL"),
+        "onBattery":number("TONBATT"),"transfers":number("NUMXFERS"),"version":get("VERSION")
+    }))
+}
+
+fn status() -> Result<Value> {
+    let out = Command::new("/usr/bin/timeout")
+        .args(["5", "/usr/sbin/apcaccess", "status", "127.0.0.1:3551"])
+        .output()?;
+    if !out.status.success() {
+        return Err(format!(
+            "Нет связи с apcupsd. {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )
+        .into());
+    }
+    parse(std::str::from_utf8(&out.stdout)?)
+}
+
+fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.is_empty() || matches!(args.as_slice(), [op] if op == "--poll" || op == "--restore") {
+        match status() {
+            Ok(mut data) => {
+                if let Some(op) = args.first() {
+                    if let Err(e) = history::record(&mut data, op == "--restore") {
+                        data["historyError"] = e.to_string().into();
+                    }
+                }
+                println!("{data}");
+            }
+            Err(e) => println!("{}", json!({"error":e.to_string()})),
+        }
+    } else if let Err(e) = control::run(&args) {
+        eprintln!("{e}");
+        std::process::exit(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn usb() {
+        let d=parse("MODEL : Smart-UPS 1000 \nSTATUS : ONLINE\nTIMELEFT : 71.0 Minutes\nBATTV : 27.0 Volts\nTONBATT : 0 Seconds\nMANDATE : 2015-03-08").unwrap();
+        assert_eq!(d["battery"], 27.);
+        assert_eq!(d["minutes"], 71.);
+        assert_eq!(d["onBattery"], 0.);
+        for k in ["line", "watts", "date"] {
+            assert!(d[k].is_null())
+        }
+    }
+    #[test]
+    fn regulated_mains() {
+        let d = parse("STATUS   : BOOST ONLINE \nLINEV    : 208.8 Volts\nLOADPCT  : 12.3 Percent\nNOMPOWER : 700 Watts").unwrap();
+        assert_eq!(d["online"], true);
+        assert_eq!(d["line"], 208.8);
+        assert!((d["watts"].as_f64().unwrap() - 86.1).abs() < 0.001);
+        assert_eq!(parse("STATUS : TRIM ONLINE").unwrap()["online"], true);
+        for flags in ["ONBATT", "ONLINE LOWBATT", "REPLACEBATT ONLINE", "BOOST"] {
+            assert_eq!(
+                parse(&format!("STATUS : {flags}")).unwrap()["online"],
+                false
+            );
+        }
+    }
+
+    #[test]
+    fn modbus() {
+        let d=parse("STATUS : ONBATT LOWBATT\nLINEV : 0.0 Volts\nLOADPCT : 20.0 Percent\nNOMPOWER : 640 Watts").unwrap();
+        assert_eq!(d["line"], 0.);
+        assert_eq!(d["watts"], 128.);
+        assert_eq!(d["label"], "Низкий заряд");
+        assert!(parse("STATUS : COMMLOST\nBATTV : 27").is_err());
+        assert!(parse("STATUS : ONLINE\nLOADPCT : 12").unwrap()["watts"].is_null());
+    }
+}
