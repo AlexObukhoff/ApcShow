@@ -1,7 +1,7 @@
 const Cairo = imports.cairo;
 const {GLib} = imports.gi;
 const [,source] = GLib.file_get_contents('applet/dashboard.js');
-const loadGraph = new Function('imports','global','const module = {};\n'+imports.byteArray.toString(source)+'\nreturn {graph,timeline,timeScale,powerIcon,loadBar};');
+const loadGraph = new Function('imports','global','const module = {};\n'+imports.byteArray.toString(source)+'\nreturn {graph,graphColumns,timeline,timeScale,powerIcon,loadBar};');
 let pointer;
 class DrawingArea {
     connect(signal, callback) { this[signal] = callback; }
@@ -18,7 +18,7 @@ class DrawingArea {
         return cr;
     }
 }
-const {graph,timeline,timeScale,powerIcon,loadBar} = loadGraph({
+const {graph,graphColumns,timeline,timeScale,powerIcon,loadBar} = loadGraph({
     cairo: Cairo,
     ui: {applet: {TextIconApplet: class {}}},
     gi: {GLib,St: {DrawingArea}}
@@ -115,3 +115,21 @@ for (const gap of [24999,25000,25001,600000]) {
     axis.hover({hover:true,width:366,transform_stage_point:x => [true,x]});
     if (!!axis.selected !== (gap <= 25000)) throw Error('Wrong tooltip in gap: '+gap);
 }
+
+const dense = [10,70,10,20,30].map((v,i) => ({time:[0,10000,20000,50000,60000][i],v}));
+const columns = graphColumns(dense,p=>p.time/100000,p=>p.v);
+if (columns.length !== 2 || !columns[1].start) throw Error('Merged a gap within one pixel');
+if (columns[0].y !== 30 || columns[0].top !== 10 || columns[0].bottom !== 70)
+    throw Error('Lost a spike or wrong column average');
+if (columns[1].y !== 30 || columns[1].x !== .6) throw Error('Averaged the latest sample');
+
+const day = timeline([...dense,{time:now,v:20}],now,now,true);
+const series = graph(day,'v','#68e2b2',78,v => v+' V');
+const chart = series.area;
+chart.width = 366;
+chart.height = 78;
+chart.hover = true;
+pointer = 3 + 360*10000/now;
+chart['motion-event'](chart);
+if (!chart.text.endsWith('70 V') || series.hi < 70 || series.lo > 10)
+    throw Error('Dense chart lost raw hover value or axis limits');

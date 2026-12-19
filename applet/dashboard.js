@@ -237,6 +237,32 @@ function timeline(history, period, now, auto = false) {
     return axis;
 }
 
+// Compress only the painted line. Hover and axis limits use the original samples.
+function graphColumns(points, xAt, yAt) {
+    const columns = [];
+    for (let i=0; i<points.length; i++) {
+        const p = points[i], x = xAt(p), y = yAt(p);
+        const start = !i || p.time-points[i-1].time > MAX_GAP_MS;
+        const prev = columns[columns.length-1];
+        if (start || Math.floor(x) !== Math.floor(prev.x)) {
+            columns.push({x,y,start,top:y,bottom:y,count:1});
+        } else {
+            prev.count++;
+            prev.x = Math.floor(x)+.5;
+            prev.y += (y-prev.y)/prev.count;
+            prev.top = Math.min(prev.top,y);
+            prev.bottom = Math.max(prev.bottom,y);
+        }
+    }
+    if (columns.length) {
+        const latest = points[points.length-1];
+        const last = columns[columns.length-1];
+        last.x = xAt(latest);
+        last.y = yAt(latest);
+    }
+    return columns;
+}
+
 function graph(axis, key, color, height, formatValue, digits = 1) {
     const area = new St.DrawingArea({style: 'height: '+height+'px;', reactive: true, track_hover: true});
     axis.areas.push(area);
@@ -266,29 +292,36 @@ function graph(axis, key, color, height, formatValue, digits = 1) {
             cr.setSourceRGBA(.65,.77,.94,.13);
             for (const y of [edge,h/2,h-edge]) cr.rectangle(0,y,w,1);
             cr.fill();
-            cr.setLineWidth(2);
+            const columns = graphColumns(points,xAt,yAt);
+            cr.setSourceRGBA(...rgb,.36);
+            for (const {x,top,bottom} of columns) {
+                if (bottom > top) cr.rectangle(Math.floor(x),top,1,bottom-top);
+            }
+            cr.fill();
+            cr.setLineWidth(1.25);
             cr.setLineJoin(Cairo.LineJoin.ROUND);
-            let segmentStart = 0;
-            for (let i=0; i<points.length; i++) {
-                const p = points[i], x = xAt(p), y = yAt(p);
-                if (i === segmentStart) cr.moveTo(x,y);
-                else cr.lineTo(x,y);
-                if (points[i+1] && points[i+1].time-p.time <= MAX_GAP_MS) continue;
+            let left;
+            for (let i=0; i<columns.length; i++) {
+                const {x,y,start} = columns[i];
+                if (start) {
+                    left = x;
+                    cr.moveTo(x,y);
+                } else cr.lineTo(x,y);
+                if (columns[i+1] && !columns[i+1].start) continue;
                 cr.setSourceRGB(...rgb);
-                if (i !== segmentStart) {
+                if (!start) {
                     cr.strokePreserve();
                     cr.lineTo(x,h-edge);
-                    cr.lineTo(xAt(points[segmentStart]),h-edge);
-                    cr.setSourceRGBA(...rgb,.13);
+                    cr.lineTo(left,h-edge);
+                    cr.setSourceRGBA(...rgb,.08);
                     cr.fill();
                 }
-                if (i === segmentStart || i === points.length-1) {
+                if (start || i === columns.length-1) {
                     cr.newPath();
-                    cr.arc(x,y,3,0,Math.PI*2);
+                    cr.arc(x,y,2.5,0,Math.PI*2);
                     cr.setSourceRGB(...rgb);
                     cr.fill();
                 }
-                segmentStart = i+1;
             }
             cr.$dispose();
         }
