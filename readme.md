@@ -43,7 +43,7 @@ Cinnamon controls the language of its standard menu items and applet catalog. Ex
 
 ## Read the dashboard
 
-Hover over the panel icon for battery voltage, the number of transfers to battery power, and the battery replacement date. Click it for the compact view. Choose **Details and controls** on either widget to expand it. The desklet starts compact and remembers its view and chart period across restarts.
+Hover over the panel icon for battery voltage, the number of transfers to battery power, and the battery replacement date. Click it for the compact view. Choose **Details** or **Details and controls** on either widget to expand it. The desklet starts compact and remembers its view and chart period across restarts.
 
 | Reading | Meaning |
 | --- | --- |
@@ -54,13 +54,13 @@ Hover over the panel icon for battery voltage, the number of transfers to batter
 | Input voltage | Utility voltage (`LINEV`). If unavailable, the chart shows battery voltage (`BATTV`). |
 | Load power | Estimated output in watts, calculated as `LOADPCT × NOMPOWER / 100`. The ≈ symbol marks the estimate. Wall consumption can differ because of conversion losses and battery charging. |
 
-If the UPS omits `LOADPCT`, the load bar stays hidden. When watts are unavailable, the second chart shows load percentage or, if that is also unavailable, battery charge.
+Both widgets hide missing readings and keep reported zeros. The load bar needs `LOADPCT`. The dashboard selects up to two charts. It prefers input or battery voltage and load power or load percentage, then fills free slots with charge and runtime. A single chart gets more height. With no charts, the period selector disappears.
 
 ### Charts and history
 
 Hover over either chart to see both readings at the same time. **Auto** fits the available history to the chart, up to 24 hours in the expanded view and one hour in the compact view. **15 min**, **1 hour**, **6 hours**, and **24 hours** show fixed periods ending now. Gaps longer than 25 seconds remain blank.
 
-APC Show restores the last 24 hours from hourly files in `$XDG_CACHE_HOME/apcshow` (usually `~/.cache/apcshow`). It records timestamps, input and battery voltages, load power, load percentage, and charge. It removes expired files on startup and at the start of a new hour. Damaged records are skipped with a warning. New readings are saved even when restoration fails. Recording stops when both widgets are disabled.
+APC Show restores the last 24 hours from hourly files in `$XDG_CACHE_HOME/apcshow` (usually `~/.cache/apcshow`). It records timestamps, input and battery voltages, load power, load percentage, charge, runtime and a device identifier derived from the serial number. The raw serial number is not stored. Without a serial number, devices of the same model share history. History recorded before device identifiers were introduced is shown only for the first UPS seen after the upgrade. It removes expired files on startup and at the start of a new hour. Damaged records are skipped with a warning. New readings are saved even when restoration fails. Recording stops when both widgets are disabled.
 
 ### Notifications
 
@@ -78,7 +78,7 @@ make control
 
 **Save your work before starting a self-test.** The UPS briefly switches the load to battery power. Each operation requires confirmation and authorization. A temporary systemd service stops `apcupsd` to give `apctest` access to the UPS. The operation has a 90-second limit. If maintenance began stopping the daemon, `ExecStopPost` restarts it and checks for a UPS response. Recovery can take longer. If you see a recovery warning, check `systemctl status apcupsd` and `apcaccess` immediately. Automatic shutdown through `apcupsd` is unavailable while monitoring is stopped.
 
-Controls require utility power and depend on the UPS and driver.
+Controls require utility power. The dashboard offers self-test, battery date and USB alarm controls only when the UPS reports `SELFTEST`, `BATTDATE` and `ALARMDEL`, respectively. These fields suggest support but do not guarantee it. The helper checks the actual `apctest` menu before sending a command.
 
 - **Self-test** starts a battery test. The expanded view shows the last reported result.
 - **Battery replacement** writes the replacement date (`BATTDATE`). The UPS manufacture date is a separate field (`MANDATE`).

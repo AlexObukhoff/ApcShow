@@ -34,7 +34,7 @@ fn save(dir: &Path, data: &mut Value, now: u64, restore: bool) -> Result<()> {
 }
 
 fn append(file: &Path, data: &Value, now: u64) -> Result<()> {
-    let point = json!({"time":now, "line":data["line"], "watts":data["watts"],
+    let point = json!({"device":data["device"],"minutes":data["minutes"],"time":now, "line":data["line"], "watts":data["watts"],
         "battery":data["battery"], "charge":data["charge"], "load":data["load"]});
     let mut out = fs::OpenOptions::new()
         .create(true)
@@ -72,6 +72,7 @@ fn read_history(
     }
     if restore {
         let mut history = Vec::new();
+        let mut legacy = true;
         for n in hour.saturating_sub(24)..=hour {
             let path = dir.join(format!("{n}.jsonl"));
             let bytes = match fs::read(path) {
@@ -80,12 +81,23 @@ fn read_history(
                 Err(err) => return Err(err.into()),
             };
             for line in bytes.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
-                let point = serde_json::from_slice::<Value>(line).unwrap_or_default();
+                let mut point = serde_json::from_slice::<Value>(line).unwrap_or_default();
                 let Some(t) = point["time"].as_u64() else {
                     data["restoreError"] = "Some history records could not be read".into();
                     continue;
                 };
-                if t >= now.saturating_sub(24 * HOUR) && t < now {
+                // The untagged prefix belongs to the first UPS seen after the upgrade.
+                if legacy && point.get("device").is_some() {
+                    legacy = false;
+                    if point["device"] != data["device"] {
+                        history.clear();
+                    }
+                }
+                if (legacy || point["device"] == data["device"])
+                    && t >= now.saturating_sub(24 * HOUR)
+                    && t < now
+                {
+                    point.as_object_mut().unwrap().remove("device");
                     history.push(point);
                 }
             }
@@ -107,10 +119,18 @@ mod tests {
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         ));
         fs::create_dir(&dir)?;
-        let mut data = json!({"line":208.8,"serial":"private","battery":27.0,"watts":86.1,"load":12.3,"charge":100.0});
-        save(&dir, &mut data, HOUR, false)?;
+        let mut data = json!({"device":"one","minutes":71,"line":208.8,"serial":"private","battery":27.0,"watts":86.1,"load":12.3,"charge":100.0});
+        fs::write(dir.join("1.jsonl"), b"{\"time\":3600000,\"line\":227.5}\n")?;
+        save(&dir, &mut data, HOUR + 10000, true)?;
+        assert_eq!(data["history"], json!([{"time":HOUR,"line":227.5}]));
         save(&dir, &mut data, 2 * HOUR, false)?;
         save(&dir, &mut data, 2 * HOUR + 20000, false)?;
+        let mut other = json!({"device":"two","line":230});
+        save(&dir, &mut other, 2 * HOUR + 30000, true)?;
+        assert_eq!(other["history"], json!([]));
+        read_history(&dir, &mut data, 2 * HOUR + 40000, false, true)?;
+        assert_eq!(data["history"][0]["line"], 227.5);
+        assert_eq!(data["history"].as_array().unwrap().len(), 4);
         fs::write(dir.join("3.jsonl"), b"broken\n\xff\n")?;
         save(&dir, &mut data, 26 * HOUR + 10000, true)?;
         assert!(!dir.join("1.jsonl").exists());
@@ -118,7 +138,7 @@ mod tests {
         assert_eq!(points.len(), 1);
         assert_eq!(
             points[0],
-            json!({"time":2 * HOUR + 20000, "line":208.8,
+            json!({"time":2 * HOUR + 20000, "minutes":71, "line":208.8,
             "battery":27.0, "watts":86.1, "load":12.3, "charge":100.0})
         );
         assert!(points[0].get("serial").is_none());

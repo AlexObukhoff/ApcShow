@@ -49,14 +49,14 @@ class Submenu {
         this.menu = {addMenuItem:item => this.items.push(item)};
     }
 }
-let maintenance = false;
+let maintenance = false, installed = false;
 const shell = {logError(e) { throw e; }};
 const platform = {
     byteArray:imports.byteArray,
     mainloop,
     ui: {popupMenu:{PopupMenuItem:Item,PopupSubMenuMenuItem:Submenu},applet:{TextIconApplet:class {}}, main:{uiGroup:new Actor()},
         boxpointer:{BoxPointer:Popup,PopupAnimation:{FULL:1}}},
-    gi: {GLib:{__proto__:GLib,file_get_contents:p => GLib.file_get_contents(p.replace('desklet/ru.json','applet/ru.json')),file_test:path => path === '/run/apcshow/restart' && maintenance},
+    gi: {GLib:{__proto__:GLib,file_get_contents:p => GLib.file_get_contents(p.replace('desklet/ru.json','applet/ru.json')),file_test:path => path === '/run/apcshow/restart' ? maintenance : installed},
         St:{Label:Actor,DrawingArea:Actor,Button:Actor, BoxLayout:Actor, Align:{MIDDLE:1}}}
 };
 const {Dashboard,Monitor,statusNotice,selectLanguage,tr,mockExecute} = load(platform,catalog,shell);
@@ -133,7 +133,7 @@ check(monitor.history.map(p=>p.time).join() === '10,100');
 refresh('--poll',{time:86400100});
 check(monitor.history.map(p=>p.time).join() === '100,86400100');
 
-check(Object.keys(monitor.history[1]).sort().join() === 'battery,charge,line,load,time,watts');
+check(Object.keys(monitor.history[1]).sort().join() === 'battery,charge,line,load,minutes,time,watts');
 let notices = 0;
 app.showNotice = () => notices++;
 monitor.busy = true;
@@ -165,6 +165,51 @@ for (const expanded of [false,true]) {
     const containsCharge = actor => actor.text === '82%' || actor.children.some(containsCharge);
     check(containsCharge(app.card));
 }
+
+// Reuse one card while fields appear and disappear between polls.
+const statusOnly = {...mains,model:'APC',line:null};
+const labels = actor => [actor.text,actor.label,...actor.children.flatMap(labels)].filter(Boolean);
+function display(fields,keys) {
+    monitor.data = {...statusOnly,...fields};
+    monitor.history = [{time:Date.now()-10000,line:210},{...monitor.data,time:Date.now()}];
+    app.render();
+    const text = labels(app.card);
+    check(!text.includes('—') && !text.includes('No data'));
+    check(app.axis.areas.length === keys.length && keys.every(k=>text.includes(k)));
+    check(text.includes('Auto') === (app.expanded && keys.length > 0));
+    return text;
+}
+selectLanguage('en');
+for (const expanded of [false,true]) {
+    app.expanded = expanded;
+    display({},[]);
+    check(app.card.children.length === 1);
+    display({minutes:0},['Runtime left']);
+    check(app.axis.points.length === 1);
+    display({charge:0},['Battery charge']);
+    display({battery:27,charge:100,minutes:71,onBattery:0},['Battery voltage','Battery charge']);
+    display({load:0,line:0},['Input voltage','Load']);
+    display({load:20,watts:140,line:230},['Input voltage','Load power']);
+}
+installed = true;
+const usb = {driver:'USB UPS Driver',controls:true,alarm:'No alarm'};
+const sound = display(usb,[]);
+check(sound.includes('Off') && !sound.includes('Self-test') && !sound.includes('Battery replacement'));
+const modbus = display({...usb,driver:'MODBUS UPS Driver',date:'2026-11-15',test:'OK'},[]);
+check(!modbus.includes('Off') && modbus.includes('Self-test') && modbus.includes('Battery replacement'));
+installed = false;
+monitor.data = statusOnly;
+let tooltip;
+app.host.set_applet_tooltip = text => tooltip = text;
+Dashboard.prototype.updatePanel.call(app);
+check(app.panelText === 'Utility power' && !tooltip.includes('—'));
+monitor.busy = false;
+refresh('--poll',{device:'one',time:101});
+refresh('--restore',{device:'one',time:102,history:[]});
+refresh('--poll',{device:'two',time:103});
+check(monitor.history.length === 1 && monitor.history[0].time === 103);
+refresh('--restore',{device:'two',time:104,history:[{time:20}]});
+check(monitor.history.map(p=>p.time).join() === '20,103,104');
 
 timers.clear();
 const preferences = {};

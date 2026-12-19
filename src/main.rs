@@ -1,7 +1,12 @@
 mod control;
 mod history;
 use serde_json::{json, Value};
-use std::{collections::HashMap, error::Error, process::Command};
+use std::{
+    collections::{hash_map::DefaultHasher, HashMap},
+    error::Error,
+    hash::{Hash, Hasher},
+    process::Command,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -20,6 +25,7 @@ fn parse(raw: &str) -> Result<Value> {
             .ok()
             .filter(|v| v.is_finite() && *v >= 0.)
     };
+    let field = |key| get(key).filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("N/A"));
     let status = get("STATUS").ok_or("Missing STATUS field")?;
     let mut flags: Vec<_> = status.split_whitespace().collect();
     flags.sort_unstable();
@@ -40,12 +46,16 @@ fn parse(raw: &str) -> Result<Value> {
     let watts = load
         .zip(number("NOMPOWER").filter(|p| *p > 0.))
         .map(|(l, p)| l * p / 100.);
+    let model = field("MODEL").unwrap_or("APC");
+    // Keep raw serial numbers out of the widget and its history.
+    let mut device = DefaultHasher::new();
+    field("SERIALNO").unwrap_or(model).hash(&mut device);
     Ok(json!({
-        "model":get("MODEL").unwrap_or("APC"), "driver":get("DRIVER"),
+        "model":model,"device":format!("{:016x}",device.finish()), "driver":get("DRIVER"),
         "status":flags.join(" "),"label":label,"color":color,"online":online,
         "charge":number("BCHARGE"),"minutes":number("TIMELEFT"),
         "battery":number("BATTV"),"line":number("LINEV"),"load":load,"watts":watts,
-        "test":get("SELFTEST"),"date":get("BATTDATE"),"alarm":get("ALARMDEL"),
+        "test":field("SELFTEST"),"date":field("BATTDATE"),"alarm":field("ALARMDEL"),
         "onBattery":number("TONBATT"),"transfers":number("NUMXFERS"),"version":get("VERSION")
     }))
 }
@@ -133,6 +143,25 @@ mod tests {
         for k in ["line", "watts", "date"] {
             assert!(d[k].is_null())
         }
+    }
+    #[test]
+    fn device_identity() {
+        let a =
+            parse("STATUS : ONLINE\nMODEL : A\nSERIALNO : private-1\nSELFTEST : N/A\nBATTDATE : ")
+                .unwrap();
+        let b = parse("STATUS : ONLINE\nMODEL : A\nSERIALNO : private-2").unwrap();
+        assert_ne!(a["device"], b["device"]);
+        assert!(!a.to_string().contains("private"));
+        assert!(a["test"].is_null() && a["date"].is_null());
+        let fallback = parse("STATUS : ONLINE\nMODEL : A\nSERIALNO : N/A").unwrap();
+        assert_eq!(
+            fallback["device"],
+            parse("STATUS : ONLINE\nMODEL : A").unwrap()["device"]
+        );
+        assert_ne!(
+            fallback["device"],
+            parse("STATUS : ONLINE\nMODEL : B").unwrap()["device"]
+        );
     }
     #[test]
     fn controls() {

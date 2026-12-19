@@ -101,6 +101,7 @@ function statusNotice(previous, data) {
         }
         if (data.line != null) details.push(tr('Input')+' '+fmt(data.line,' '+tr('V'),1));
         if (data.watts != null) details.push(tr('Load')+' ≈ '+fmt(data.watts,' '+tr('W')));
+        else if (data.load != null) details.push(tr('Load')+' '+fmt(data.load,'%',1));
     } else if (data.status === 'ONBATT') {
         title = tr('On battery power');
         symbol = '↯';
@@ -197,13 +198,14 @@ function lowerBound(points, time) {
     return lo;
 }
 
-function timeline(history, period, now, auto = false) {
+function timeline(history, period, now, auto = false, keys) {
     const areas = [];
     let selected;
     const axis = {areas, hover, update, get selected() {return selected;}};
 
     function update(samples, time) {
-        const points = samples.filter(p => p.time >= time-period && p.time <= time);
+        const points = samples.filter(p => p.time >= time-period && p.time <= time &&
+            (!keys || keys.some(key => Number.isFinite(p[key]))));
         axis.points = points;
         axis.end = auto && points.length ? points[points.length-1].time : time;
         axis.start = auto && points.length > 1 ? points[0].time : axis.end-period;
@@ -405,6 +407,12 @@ class Monitor {
             // A stalled apcupsd can retain a worker for every request.
             this.skipPolls = d.timedOut && !this.busy ? 5 : 0;
             const now = d.time || Date.now();
+            if (!d.error && this.device !== d.device) {
+                this.device = d.device;
+                this.history = [];
+                this.restored = false;
+                this.lastStatus = undefined;
+            }
             if (d.history) {
                 if (this.history.length) {
                     d.history.length = lowerBound(d.history,this.history[0].time);
@@ -418,8 +426,8 @@ class Monitor {
             const end = lowerBound(this.history,now);
             if (start || end < this.history.length) this.history = this.history.slice(start,end);
             if (!d.error) {
-                const {line,battery,watts,load,charge} = d;
-                this.history.push({time:now,line,battery,watts,load,charge});
+                const {line,battery,watts,load,charge,minutes} = d;
+                this.history.push({time:now,line,battery,watts,load,charge,minutes});
             }
             this.servicing = !!d.error && GLib.file_test('/run/apcshow/restart',GLib.FileTest.EXISTS);
             for (const view of this.views) {
@@ -532,21 +540,30 @@ class Dashboard {
         const d = this.data;
         this.host.set_applet_icon_symbolic_name(d.error ? 'battery-missing-symbolic' :
             d.online ? 'battery-full-charged-symbolic' : 'battery-caution-symbolic');
-        this.host.set_applet_label(d.error ? 'UPS —' : (d.online ? '' : tr(d.label)+'  ') +
-            fmt(d.charge,'%')+' · '+fmt(d.minutes,' '+tr('min')));
-        const details = [d.model+' · '+tr(d.label), tr('Battery')+'  '+fmt(d.battery,' '+tr('V'),1),
-            tr('Transfers to battery')+'  '+fmt(d.transfers,''), tr('Battery replacement')+'  '+(d.date || '—')];
-        if (d.driver === 'MODBUS UPS Driver') details.push(tr('Adjust the alarm on the UPS panel'));
+        const summary = [];
+        if (d.charge != null) summary.push(fmt(d.charge,'%'));
+        if (d.minutes != null) summary.push(fmt(d.minutes,' '+tr('min')));
+        if (!summary.length && d.load != null) summary.push(tr('Load')+' '+fmt(d.load,'%',1));
+        if (!d.online || !summary.length) summary.unshift(tr(d.label));
+        this.host.set_applet_label(d.error ? 'UPS —' : summary.join(' · '));
+        const details = [d.model+' · '+tr(d.label)];
+        if (d.battery != null) details.push(tr('Battery')+'  '+fmt(d.battery,' '+tr('V'),1));
+        if (d.transfers != null) details.push(tr('Transfers to battery')+'  '+fmt(d.transfers,''));
+        if (d.date) details.push(tr('Battery replacement')+'  '+d.date);
+        if (d.alarm && d.driver === 'MODBUS UPS Driver') details.push(tr('Adjust the alarm on the UPS panel'));
         this.host.set_applet_tooltip(translatedLines(d.error || d.historyError || d.restoreError || details.join('\n')));
         if (this.host.menu.isOpen) this.render();
     }
 
     render() {
         const d = this.data, big = this.expanded, card = this.card;
-        const controlsAvailable = big && d.controls && GLib.file_test(helper,GLib.FileTest.IS_EXECUTABLE);
+        const alarm = d.driver === 'USB UPS Driver' && !!d.alarm;
+        const actions = !!(d.test || d.date || alarm);
+        const controlsAvailable = big && actions && d.controls && GLib.file_test(helper,GLib.FileTest.IS_EXECUTABLE);
         const layout = JSON.stringify([language,big,this.span,d.error,this.monitor.servicing,d.model,d.status,
-            d.online,d.controls,controlsAvailable,d.driver,d.test,d.alarm,d.line != null,d.watts != null,
-            d.load != null,d.load > 100,!!d.historyError,!!d.restoreError]);
+            d.online,d.controls,controlsAvailable,d.driver,d.test,d.alarm,!!d.date,
+            [d.line,d.battery,d.watts,d.load,d.charge,d.minutes,d.onBattery].map(Number.isFinite),
+            d.load > 100,!!d.historyError,!!d.restoreError]);
         const now = Date.now();
         if (this.layout === layout) {
             if (!d.error) {
@@ -586,21 +603,25 @@ class Dashboard {
         title.add(label(d.model,'white',big ? 21 : 19,true));
         add(row(title,label('●  '+tr(d.label),d.color,14,true)));
 
-        if (big) {
+        const readings = [[tr('Charge'),'charge','%'],[tr('Runtime left'),'minutes',' '+tr('min')],
+            [tr('On battery'),'onBattery',' '+tr('s')]].filter(([,key]) => d[key] != null);
+        if (big && readings.length) {
             const metrics = new St.BoxLayout({style_class:'apc-metrics'});
-            for (const [name,key,unit] of [[tr('Charge'),'charge','%'],[tr('Runtime left'),'minutes',' '+tr('min')],
-                                          [tr('On battery'),'onBattery',' '+tr('s')]]) {
-                const col = new St.BoxLayout({vertical:true,style:'width: 152px; spacing: 3px;'});
+            for (const [name,key,unit] of readings) {
+                const col = new St.BoxLayout({vertical:true,style:'spacing: 3px;'});
                 col.add_actor(label(name,muted));
                 col.add_actor(live(data => fmt(data[key],unit),'white',26,true));
-                metrics.add_actor(col);
+                metrics.add(col,{expand:true,x_fill:true});
             }
             add(metrics);
-        } else {
-            const charge = new St.BoxLayout({style_class:'apc-metrics'});
-            charge.add_actor(redraw(powerIcon(() => this.data.charge ?? 0)));
-            charge.add_actor(live(data => fmt(data.charge,'%'),'white',27,true));
-            add(row(charge,live(data => fmt(data.minutes,' '+tr('min')),'white',26,true)));
+        } else if (!big && (d.charge != null || d.minutes != null)) {
+            const metrics = new St.BoxLayout({style_class:'apc-metrics'});
+            if (d.charge != null) {
+                metrics.add_actor(redraw(powerIcon(() => this.data.charge)));
+                metrics.add(live(data => fmt(data.charge,'%'),'white',27,true),{expand:true});
+            } else metrics.add(label(tr('Runtime left'),muted),{expand:true,y_fill:false,y_align:St.Align.MIDDLE});
+            if (d.minutes != null) metrics.add_actor(live(data => fmt(data.minutes,' '+tr('min')),'white',26,true));
+            add(metrics);
         }
 
         if (Number.isFinite(d.load)) {
@@ -610,7 +631,16 @@ class Dashboard {
             load.add(redraw(loadBar(() => this.data.load)),{expand:true,x_fill:true,y_fill:false,y_align:St.Align.MIDDLE});
             add(load);
         }
-        if (big) {
+        const charts = [];
+        const volts = ' '+tr('V');
+        if (d.line != null) charts.push(['line',tr('Input voltage'),volts,mint,1]);
+        else if (d.battery != null) charts.push(['battery',tr('Battery voltage'),volts,mint,1]);
+        if (d.watts != null) charts.push(['watts',tr('Load power'),' '+tr('W'),blue,0]);
+        else if (d.load != null) charts.push(['load',tr('Load'),'%',blue,1]);
+        const nextColor = () => charts[0]?.[3] === mint ? blue : mint;
+        if (charts.length < 2 && d.charge != null) charts.push(['charge',tr('Battery charge'),'%',nextColor(),1]);
+        if (charts.length < 2 && d.minutes != null) charts.push(['minutes',tr('Runtime left'),' '+tr('min'),nextColor(),0]);
+        if (big && charts.length) {
             const periods = [[0,tr('Auto')],[15,tr('15 min')],[60,tr('1 hour')],[360,tr('6 hours')],[1440,tr('24 hours')]];
             add(buttonRow(periods.map(([n,name]) => button(name, () => {
                 this.span = n;
@@ -621,10 +651,11 @@ class Dashboard {
 
         const auto = !big || this.span === 0;
         const minutes = big ? (this.span || 1440) : 60;
-        const axis = this.axis = timeline(this.monitor.history,minutes*60000,now,auto);
+        const axis = this.axis = timeline(this.monitor.history,minutes*60000,now,auto,charts.map(c => c[0]));
+        const height = charts.length === 1 ? (big ? 116 : 86) : (big ? 78 : 64);
         const plot = (key,name,unit,color,digits,showTime = false) => {
             const formatValue = v => (key==='watts' ? '≈ ' : '') + fmt(v,unit,digits);
-            const series = graph(axis,key,color,big ? 78 : 64,formatValue,digits);
+            const series = graph(axis,key,color,height,formatValue,digits);
             this.updates.push(series.update);
             const area = redraw(series.area);
             const section = new St.BoxLayout({vertical:true,style_class:'apc-chart'});
@@ -657,12 +688,9 @@ class Dashboard {
             }
             add(section);
         };
-        if (d.line != null) plot('line',tr('Input voltage'),' '+tr('V'),mint,1);
-        else plot('battery',tr('Battery voltage'),' '+tr('V'),mint,1);
-        if (d.watts != null) plot('watts',tr('Load power'),' '+tr('W'),blue,0,true);
-        else if (d.load != null) plot('load',tr('Load'),'%',blue,1,true);
-        else plot('charge',tr('Battery charge'),'%',blue,1,true);
+        charts.forEach((chart,i) => plot(...chart,i === charts.length-1));
 
+        if (!charts.length && !readings.length && !actions && !d.historyError && !d.restoreError) return;
         const footer = new St.BoxLayout({vertical:true,style_class:'apc-footer'});
         if (d.historyError) footer.add_actor(label(tr('Could not save history'),'#ffbe68',13));
         if (d.restoreError) footer.add_actor(label(tr('Some history records could not be read'),'#ffbe68',13));
@@ -673,25 +701,24 @@ class Dashboard {
         };
         const controls = [];
         if (big) {
-            footer.add_actor(row(label(tr('Last self-test'),muted),label(d.test ? tr(d.test) : tr('No data'),muted)));
-            if (d.line == null || d.watts == null)
-                footer.add_actor(label(tr('Input and power require LINEV, LOADPCT and NOMPOWER'),muted,13));
+            if (d.test) footer.add_actor(row(label(tr('Last self-test'),muted),label(tr(d.test),muted)));
             if (controlsAvailable) {
-                controls.push(button(tr('Self-test'),()=>this.action('test',tr('Start a self-test')),'apc-primary'),
-                    button(tr('Battery replacement'),()=>this.action('date',tr('Save battery replacement date'))));
-                if (d.driver === 'USB UPS Driver') {
-                    footer.add_actor(row(label(tr('Alarm')+' · '+(d.alarm ? tr(d.alarm) : '—'),muted,13),
+                if (d.test) controls.push(button(tr('Self-test'),()=>this.action('test',tr('Start a self-test')),'apc-primary'));
+                if (d.date) controls.push(button(tr('Battery replacement'),()=>this.action('date',tr('Save battery replacement date'))));
+                if (alarm) {
+                    footer.add_actor(row(label(tr('Alarm')+' · '+tr(d.alarm),muted,13),
                         button(tr('Off'),()=>this.action('mute',tr('Disable the alarm'))),
                         button(tr('On'),()=>this.action('sound',tr('Enable the alarm')))));
                 }
-            } else {
+            } else if (actions) {
                 const reason = !d.online ? tr('Controls are available when the UPS is ONLINE') :
                     !d.controls ? tr('Requires ONLINE status and apcupsd 3.14.14 over USB or Modbus') :
                     tr('Run make control in the project folder to enable controls');
                 footer.add_actor(label(reason,muted,13));
             }
         }
-        controls.push(button(big ? tr('Collapse  ↑') : tr('Details and controls  ↓'),toggle));
+        const expand = actions ? tr('Details and controls  ↓') : tr('Details  ↓');
+        controls.push(button(big ? tr('Collapse  ↑') : expand,toggle));
         footer.add_actor(buttonRow(controls));
         add(footer);
     }
