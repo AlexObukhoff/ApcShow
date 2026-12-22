@@ -24,38 +24,75 @@ cat > bin/timeout <<'SH'
 [[ "$*" == "5 apcaccess status 127.0.0.1:3551" ]] || exit 2
 echo -n x >> calls
 case $scenario in
-    healthy) exit 0 ;;
+    healthy) echo 'STATUS   : BOOST ONLINE' ;;
+    battery) echo 'STATUS : ONBATT LOWBATT' ;;
+    unsafe) echo 'STATUS : ONBATT COMMLOST' ;;
+    shutdown) echo 'STATUS : COMMLOST SHUTTING DOWN' ;;
+    slave) echo 'STATUS : SLAVE_DOWN' ;;
+    combined) echo 'STATUS : ONLINE COMMLOST' ;;
+    missing) echo 'STATFLAG : 0' ;;
     refused) exit 1 ;;
-    transient) [[ $(<calls) != xxx ]] || exit 0 ;;
-    hung) [[ ! -s restarts ]] || exit 0 ;;
+    transient)
+        if [[ $(<calls) == xxx ]]; then echo 'STATUS : ONLINE'; else echo 'STATUS : COMMLOST'; fi ;;
+    hung) [[ -s restarts ]] || exit 124; echo 'STATUS : ONLINE' ;;
+    lost|empty|persistent)
+        if [[ -s restarts && $scenario != persistent ]]; then echo 'STATUS : ONLINE'
+        elif [[ $scenario == empty ]]; then printf 'STATUS   :  \t\r\n'
+        else printf 'MODEL : APC\nSTATUS   : COMMLOST  \nEND APC : ...\n'; fi ;;
+    *) exit 124 ;;
 esac
-exit 124
 SH
 chmod +x bin/{systemctl,timeout}
-echo '1000.12 0' > uptime
 export scenario
-for scenario in healthy stopped handoff refused transient changed locked hung cooldown failed; do
+check() {
+    local code=0
+    scenario=$1
     : > calls
     : > restarts
-    if [[ $scenario == handoff ]]; then mkdir apcshow; fi
-    if [[ $scenario == locked ]]; then exec 8>apcshow-modbus.lock; flock -n 8; fi
-    if [[ $scenario == failed ]]; then echo '1600.12 0' > uptime; fi
-    code=0
     bash watchdog >log 2>&1 || code=$?
-    case $scenario in
-        stopped|handoff) [[ ! -s calls ]] ;;
-        healthy|refused) [[ $(<calls) == x ]] ;;
-        transient|changed|locked|cooldown) [[ $(<calls) == xxx ]] ;;
-        hung|failed) [[ $(<calls) == xxxx ]] ;;
-    esac
-    case $scenario in
-        hung|failed) [[ $(<restarts) == restart ]] ;;
-        *) [[ ! -s restarts ]] ;;
-    esac
-    case $scenario in
-        refused|cooldown|failed) [[ $code == 1 ]] ;;
-        *) [[ $code == 0 ]] ;;
-    esac
-    exec 8>&-
-    [[ ! -d apcshow ]] || rmdir apcshow
-done
+    if [[ $code != "$2" || $(<calls) != "$3" || $(<restarts) != "${4:-}" ]]; then
+        echo "Failed: $scenario, exit $code, probes $(<calls), restarts $(<restarts)" >&2
+        cat log >&2
+        exit 1
+    fi
+}
+echo '1000.12 0' > uptime
+check healthy 0 x
+check battery 0 x
+check unsafe 1 x
+check shutdown 1 x
+check slave 1 x
+check missing 1 x
+check refused 1 x
+check transient 0 xxx
+check stopped 0 ''
+mkdir apcshow
+check handoff 0 ''
+rmdir apcshow
+check changed 0 xxx
+exec 8>apcshow-modbus.lock
+flock -n 8
+check locked 0 xxx
+exec 8>&-
+echo 401 > apcshow-watchdog.last
+check combined 1 xxx
+grep -q 'rate limited' log
+echo 400 > apcshow-watchdog.last
+check hung 0 xxxx restart
+check lost 1 xxx
+grep -q 'rate limited' log
+echo '1600.12 0' > uptime
+check lost 0 xxxx restart
+grep -q COMMLOST log
+echo '2200.12 0' > uptime
+check empty 0 xxxx restart
+grep -q 'empty STATUS' log
+echo '2800.12 0' > uptime
+check persistent 1 xxxx restart
+echo '4000.12 0' > uptime
+check persistent 1 x
+check missing 1 x
+check lost 1 x
+check healthy 0 x
+check failed 1 xxxx restart
+check empty 1 x

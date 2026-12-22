@@ -88,9 +88,11 @@ Controls require utility power. The dashboard offers self-test, battery date and
 
 `make install` leaves this feature off. To install and enable the system timer independently of Cinnamon, run `make watchdog` from the project directory. It uses sudo and requires systemd, Bash, `flock`, `timeout` and `apcaccess`.
 
-The timer checks the local server at `127.0.0.1:3551` about once a minute. After three consecutive five-second timeouts, five seconds apart, it requests a restart of the same running `apcupsd` instance and checks for a response. Restart attempts are limited to one every ten minutes. A stopped service, a connection refusal, or a reply reporting `COMMLOST` or `ONBATT` does not trigger a restart. The watchdog shares the maintenance lock with APC Show and the Modbus setup script.
+The timer checks `127.0.0.1:3551` about once a minute. It retries after five seconds if the query times out after five seconds, `STATUS` is empty or it contains `COMMLOST`. Three consecutive failures trigger a restart of the same running `apcupsd` instance. A missing `STATUS` line, a connection refusal, battery operation or shutdown does not trigger a restart. The watchdog respects manually stopped services and shares the lock with maintenance and Modbus setup.
 
-**During a timeout the watchdog cannot tell whether the UPS is on battery.** Restarting briefly interrupts automatic shutdown protection. If the restart fails, check the journal and restore monitoring manually.
+The watchdog checks the UPS status again after restarting. It allows **one attempt per uninterrupted outage** and at least ten minutes between attempts. If recovery fails, checks continue but another restart requires a valid status first. The restart guard resets on reboot.
+
+**Without a current UPS status, the watchdog cannot tell whether the UPS is on battery.** Restarting briefly interrupts automatic shutdown protection. If the restart fails, check the journal and restore monitoring manually.
 
 ```sh
 systemctl list-timers apcshow-watchdog.timer

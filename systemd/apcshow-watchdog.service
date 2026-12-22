@@ -1,5 +1,5 @@
 [Unit]
-Description=Recover apcupsd after repeated local status timeouts
+Description=Recover apcupsd after repeated timeouts or lost UPS communication
 
 [Service]
 Type=oneshot

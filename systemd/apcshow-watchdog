@@ -4,17 +4,56 @@ export PATH=/usr/sbin:/usr/bin
 unit=apcupsd.service
 stamp=/run/apcshow-watchdog.last
 
-probe() { timeout 5 apcaccess status 127.0.0.1:3551 >/dev/null; }
+# Return 1 for a retryable failure, 2 when recovery must not be attempted.
+probe() {
+    local reply code line flag
+    local -a flags
+    reply=$(timeout 5 apcaccess status 127.0.0.1:3551) || {
+        code=$?
+        reason="apcaccess exit $code"
+        if (( code == 124 )); then reason=timeout; return 1; fi
+        return 2
+    }
+    while IFS= read -r line; do
+        [[ $line =~ ^[[:space:]]*STATUS[[:space:]]*:(.*)$ ]] || continue
+        read -ra flags <<< "${BASH_REMATCH[1]%$'\r'}"
+        if (( ! ${#flags[@]} )); then reason="empty STATUS"; return 1; fi
+        local lost=false protected=false
+        for flag in "${flags[@]}"; do
+            case $flag in
+                COMMLOST) lost=true ;;
+                ONBATT|LOWBATT|SHUTTING|SHUTDOWN) protected=true ;;
+                SLAVE_DOWN) reason=SLAVE_DOWN; return 2 ;;
+            esac
+        done
+        if $lost; then
+            reason=COMMLOST
+            if $protected; then reason="COMMLOST during battery operation or shutdown"; return 2; fi
+            return 1
+        fi
+        return 0
+    done <<< "$reply"
+    reason="missing STATUS"
+    return 2
+}
 instance() { systemctl show --property=InvocationID --value "$unit"; }
 
 [[ ! -d /run/apcshow ]] || exit 0
 systemctl is-active --quiet "$unit" || exit 0
 id=$(instance)
 [[ -n $id ]] || exit 1
+last=
+pending=
+if [[ -f $stamp ]]; then read -r last pending < "$stamp"; fi
 for attempt in 1 2 3; do
-    if probe; then exit 0; else code=$?; fi
-    if (( code != 124 )); then
-        echo "apcaccess failed (exit $code), skipping restart" >&2
+    if probe; then
+        if [[ -n $pending ]]; then echo "$last" > "$stamp"; fi
+        exit 0
+    else
+        code=$?
+    fi
+    if (( code != 1 )) || [[ -n $pending ]]; then
+        echo "$reason, skipping restart (waiting for a valid UPS status)" >&2
         exit 1
     fi
     if (( attempt < 3 )); then sleep 5; fi
@@ -29,16 +68,18 @@ current=$(instance)
 systemctl is-active --quiet "$unit" || exit 0
 read -r uptime _ < /proc/uptime
 now=${uptime%.*}
-if [[ -f $stamp ]] && (( now - $(<"$stamp") < 600 )); then
-    echo "apcupsd still unresponsive, restart rate limited" >&2
+if [[ -n $last ]] && (( now - last < 600 )); then
+    echo "$reason, restart rate limited" >&2
     exit 1
 fi
-echo "$now" > "$stamp"
-echo "Three apcaccess timeouts, requesting apcupsd restart"
+# Keep the latch across timer runs even if systemctl or the follow-up check fails.
+echo "$now pending" > "$stamp"
+echo "Three failed UPS checks (last: $reason), requesting apcupsd restart"
 systemctl --job-mode=fail try-restart "$unit"
 sleep 5
 if ! probe; then
-    echo "No response after restart. Check apcupsd immediately." >&2
+    echo "UPS check failed after restart ($reason). Check apcupsd immediately." >&2
     exit 1
 fi
-echo "apcupsd responds again"
+echo "$now" > "$stamp"
+echo "UPS status restored"
