@@ -24,12 +24,22 @@ cat > bin/timeout <<'SH'
 [[ "$*" == "5 apcaccess status 127.0.0.1:3551" ]] || exit 2
 echo -n x >> calls
 case $scenario in
-    healthy) echo 'STATUS   : BOOST ONLINE' ;;
-    battery) echo 'STATUS : ONBATT LOWBATT' ;;
-    unsafe) echo 'STATUS : ONBATT COMMLOST' ;;
-    shutdown) echo 'STATUS : COMMLOST SHUTTING DOWN' ;;
+    healthy) printf 'STATUS   : BOOST ONLINE\nSTATFLAG : 0x0500000C\n' ;;
+    battery) printf 'STATUS : ONBATT LOWBATT\nSTATFLAG : 0x05000050\n' ;;
+    unsafe) printf 'STATUS : COMMLOST\nSTATFLAG : 0x05000150\n' ;;
+    onbatt) printf 'STATFLAG : 0x05000110\nSTATUS : COMMLOST\n' ;;
+    low) printf 'STATUS : \nSTATFLAG : 0x05000040\n' ;;
+    shutdown) printf 'STATUS : COMMLOST\nSTATFLAG : 0x05000300\n' ;;
+    stopping) echo 'STATUS : SHUTTING DOWN' ;;
     slave) echo 'STATUS : SLAVE_DOWN' ;;
-    combined) echo 'STATUS : ONLINE COMMLOST' ;;
+    slavedown) echo 'STATUS : SLAVE SLAVEDOWN' ;;
+    slavebit) printf 'STATUS : COMMLOST\nSTATFLAG : 0x05000900\n' ;;
+    unknown) echo 'STATUS : UNKNOWN' ;;
+    conflict) printf 'STATUS : ONLINE\nSTATFLAG : 0x05000108\n' ;;
+    both) echo 'STATUS : ONLINE ONBATT' ;;
+    textbattery) echo 'STATUS : COMMLOST ONBATT' ;;
+    badmask) printf 'STATUS : COMMLOST\nSTATFLAG : invalid\n' ;;
+    combined) printf 'STATUS : COMMLOST\nSTATFLAG : 0x05000108\n' ;;
     missing) echo 'STATFLAG : 0' ;;
     refused) exit 1 ;;
     transient)
@@ -38,7 +48,7 @@ case $scenario in
     lost|empty|persistent)
         if [[ -s restarts && $scenario != persistent ]]; then echo 'STATUS : ONLINE'
         elif [[ $scenario == empty ]]; then printf 'STATUS   :  \t\r\n'
-        else printf 'MODEL : APC\nSTATUS   : COMMLOST  \nEND APC : ...\n'; fi ;;
+        else printf 'MODEL : APC\nSTATUS   : COMMLOST  \nSTATFLAG : 0x05000108\nEND APC : ...\n'; fi ;;
     *) exit 124 ;;
 esac
 SH
@@ -59,9 +69,9 @@ check() {
 echo '1000.12 0' > uptime
 check healthy 0 x
 check battery 0 x
-check unsafe 1 x
-check shutdown 1 x
-check slave 1 x
+for blocked in unsafe onbatt low shutdown stopping slave slavedown slavebit unknown badmask textbattery conflict both; do
+    check "$blocked" 1 x
+done
 check missing 1 x
 check refused 1 x
 check transient 0 xxx
@@ -92,7 +102,10 @@ check persistent 1 xxxx restart
 echo '4000.12 0' > uptime
 check persistent 1 x
 check missing 1 x
-check lost 1 x
+for blocked in slavedown unknown stopping conflict both; do
+    check "$blocked" 1 x
+    check lost 1 x
+done
 check healthy 0 x
 check failed 1 xxxx restart
 check empty 1 x

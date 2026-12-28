@@ -6,7 +6,7 @@ stamp=/run/apcshow-watchdog.last
 
 # Return 1 for a retryable failure, 2 when recovery must not be attempted.
 probe() {
-    local reply code line flag
+    local reply code line flag status bits=0
     local -a flags
     reply=$(timeout 5 apcaccess status 127.0.0.1:3551) || {
         code=$?
@@ -15,26 +15,43 @@ probe() {
         return 2
     }
     while IFS= read -r line; do
-        [[ $line =~ ^[[:space:]]*STATUS[[:space:]]*:(.*)$ ]] || continue
-        read -ra flags <<< "${BASH_REMATCH[1]%$'\r'}"
-        if (( ! ${#flags[@]} )); then reason="empty STATUS"; return 1; fi
-        local lost=false protected=false
-        for flag in "${flags[@]}"; do
-            case $flag in
-                COMMLOST) lost=true ;;
-                ONBATT|LOWBATT|SHUTTING|SHUTDOWN) protected=true ;;
-                SLAVE_DOWN) reason=SLAVE_DOWN; return 2 ;;
-            esac
-        done
-        if $lost; then
-            reason=COMMLOST
-            if $protected; then reason="COMMLOST during battery operation or shutdown"; return 2; fi
-            return 1
+        if [[ $line =~ ^[[:space:]]*STATUS[[:space:]]*:(.*)$ ]]; then
+            status=${BASH_REMATCH[1]%$'\r'}
+        elif [[ $line =~ ^[[:space:]]*STATFLAG[[:space:]]*:(.*)$ ]]; then
+            if [[ ! ${BASH_REMATCH[1]} =~ ^[[:space:]]*0[xX]([[:xdigit:]]{1,8})[[:space:]]*$ ]]; then
+                reason="invalid STATFLAG"; return 2
+            fi
+            bits=$((16#${BASH_REMATCH[1]}))
         fi
-        return 0
     done <<< "$reply"
-    reason="missing STATUS"
-    return 2
+    if [[ ! -v status ]]; then reason="missing STATUS"; return 2; fi
+
+    # apcupsd 3.14.14 replaces the entire status text with COMMLOST.
+    if (( bits & (0x200 | 0x800) )); then reason="shutdown or slave down"; return 2; fi
+    local lost=false protected=false online=false onbatt=false
+    read -ra flags <<< "$status"
+    for flag in "${flags[@]}"; do
+        case $flag in
+            ONLINE) online=true ;;
+            ONBATT) onbatt=true; protected=true ;;
+            LOWBATT) protected=true ;;
+            COMMLOST) lost=true ;;
+            CAL|TRIM|BOOST|OVERLOAD|REPLACEBATT|NOBATT|SLAVE) ;;
+            SLAVE_DOWN|SLAVEDOWN|SHUTTING|SHUTDOWN) reason=$flag; return 2 ;;
+            *) reason="unknown STATUS"; return 2 ;;
+        esac
+    done
+    if $lost || (( ! ${#flags[@]} )); then
+        if $protected || (( bits & (0x10 | 0x40) )); then
+            reason="battery operation or low charge"; return 2
+        fi
+        if $lost; then reason=COMMLOST; else reason="empty STATUS"; fi
+        return 1
+    fi
+    if [[ $online == "$onbatt" ]] || (( bits & 0x100 )); then
+        reason="unconfirmed UPS status"; return 2
+    fi
+    return 0
 }
 instance() { systemctl show --property=InvocationID --value "$unit"; }
 

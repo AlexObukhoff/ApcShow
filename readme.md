@@ -90,6 +90,8 @@ Controls require utility power. The dashboard offers self-test, battery date and
 
 The timer checks `127.0.0.1:3551` about once a minute. It retries after five seconds if the query times out after five seconds, `STATUS` is empty or it contains `COMMLOST`. Three consecutive failures trigger a restart of the same running `apcupsd` instance. A missing `STATUS` line, a connection refusal, battery operation or shutdown does not trigger a restart. The watchdog respects manually stopped services and shares the lock with maintenance and Modbus setup.
 
+When present, `STATFLAG` supplies battery, low-charge, shutdown and slave communication flags that `COMMLOST` can hide. These flags prevent a restart on a lost or empty status. A malformed bitmask, an unknown status or either spelling of `SLAVEDOWN` / `SLAVE_DOWN` blocks recovery. Only a recognized `ONLINE` or `ONBATT` response without communication or shutdown errors clears the restart guard.
+
 The watchdog checks the UPS status again after restarting. It allows **one attempt per uninterrupted outage** and at least ten minutes between attempts. If recovery fails, checks continue but another restart requires a valid status first. The restart guard resets on reboot.
 
 **Without a current UPS status, the watchdog cannot tell whether the UPS is on battery.** Restarting briefly interrupts automatic shutdown protection. If the restart fails, check the journal and restore monitoring manually.

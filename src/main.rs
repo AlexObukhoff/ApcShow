@@ -30,7 +30,7 @@ fn parse(raw: &str) -> Result<Value> {
     let mut flags: Vec<_> = status.split_whitespace().collect();
     flags.sort_unstable();
     let has = |flag| flags.contains(&flag);
-    if has("COMMLOST") || has("SLAVE_DOWN") || status.is_empty() {
+    if has("COMMLOST") || has("SLAVEDOWN") || has("SLAVE_DOWN") || status.is_empty() {
         return Err("Lost connection to UPS".into());
     }
     let (label, color, online) = match flags.as_slice() {
@@ -217,7 +217,9 @@ mod tests {
         assert_eq!(d["line"], 0.);
         assert_eq!(d["watts"], 128.);
         assert_eq!(d["label"], "Low battery");
-        assert!(parse("STATUS : COMMLOST\nBATTV : 27").is_err());
+        for status in ["COMMLOST", "SLAVE_DOWN", "SLAVE SLAVEDOWN"] {
+            assert!(parse(&format!("STATUS : {status}\nBATTV : 27")).is_err());
+        }
         assert!(parse("STATUS : ONLINE\nLOADPCT : 12").unwrap()["watts"].is_null());
     }
 }
