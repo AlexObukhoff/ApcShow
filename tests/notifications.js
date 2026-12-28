@@ -6,7 +6,7 @@ for (const [,key] of code.matchAll(/\btr\('([^']+)'\)/g)) {
     if (!catalog[key]) throw Error('Missing translation: '+key);
 }
 const load = new Function('imports','catalog','global','const module = {};\n'+code +
-    '\nrussian = catalog; return {Dashboard,Monitor, statusNotice, selectLanguage, tr, eventKinds, duration, mockExecute:fn => execute=fn};');
+    '\nrussian = catalog; return {Dashboard,Monitor, statusNotice, selectLanguage, tr, eventKinds, duration, shutdownPlan, mockExecute:fn => execute=fn};');
 const timers = new Map();
 const mainloop = {
     timeout_add_seconds(seconds, fn) { timers.set(fn, seconds); return fn; },
@@ -57,10 +57,10 @@ const platform = {
     mainloop,
     ui: {popupMenu:{PopupMenuItem:Item,PopupSubMenuMenuItem:Submenu},applet:{TextIconApplet:class {}}, main:{uiGroup:new Actor()},
         boxpointer:{BoxPointer:Popup,PopupAnimation:{FULL:1}}},
-    gi: {GLib:{__proto__:GLib,file_get_contents:p => GLib.file_get_contents(p.replace('desklet/ru.json','applet/ru.json')),file_test:path => path === '/run/apcshow/restart' ? maintenance : installed},
+    gi: {Pango:{EllipsizeMode:{NONE:0}},GLib:{__proto__:GLib,file_get_contents:p => GLib.file_get_contents(p.replace('desklet/ru.json','applet/ru.json')),file_test:path => path === '/run/apcshow/restart' ? maintenance : installed},
         St:{Label:Actor,DrawingArea:Actor,Button:Actor, BoxLayout:Actor, ScrollView:Actor, PolicyType:{}, Align:{MIDDLE:1,START:0}}}
 };
-const {Dashboard,Monitor,statusNotice,selectLanguage,tr,eventKinds,duration,mockExecute} = load(platform,catalog,shell);
+const {Dashboard,Monitor,statusNotice,selectLanguage,tr,eventKinds,duration,shutdownPlan,mockExecute} = load(platform,catalog,shell);
 const mains = {status:'ONLINE',label:'Utility power',online:true,line:230,color:'#68e2b2'};
 const boost = {...mains,status:'BOOST ONLINE',label:'Utility · Boost',line:208.8};
 const trim = {...mains,status:'ONLINE TRIM',label:'Utility · Trim'};
@@ -232,7 +232,35 @@ check(press(app.card,'←  Back to charts') && labels(app.card).includes('Input 
 app.expanded = false;
 check(!display(journal,['Input voltage']).includes('Power events') && labels(app.card).includes('Details  ↓'));
 app.expanded = true;
+const plan = (minutes,charge,c,m) => { const p = shutdownPlan({minutes,charge},{charge:c,minutes:m}); return p && [p.work,p.reserve,p.chargeFirst].join(); };
+check(plan(100,100,10,5) === '90,10,true' && plan(20,100,10,5) === '15,5,false' && plan(4,50,60,5) === '0,4,false');
+check(plan(null,100,10,5) === null && plan(100,0,10,5) === null);
+const limits = {line:230,charge:100,minutes:100,limitCharge:5,limitMinutes:3,controls:true};
+check(display(limits,['Input voltage','Battery charge']).includes('at 5% or 3 min') && !labels(app.card).includes('Change  →'));
 installed = true;
+display(limits,['Input voltage','Battery charge']);
+check(press(app.card,'Change  →') && labels(app.card).includes('Current: 5%'));
+check(press(app.card,'−') && labels(app.card).includes('5%'));
+check(press(app.card,'+') && labels(app.card).includes('10%') && labels(app.card).includes('Left for shutdown ≈ 10 min'));
+const calls = [];
+mockExecute((argv,done) => calls.push({argv,done}));
+app.host.menu.close = () => {};
+monitor.busy = false;
+check(press(app.card,'Save') && press(app.card,'Save') && calls.length === 1);
+check(calls[0].argv.join(' ') === '/usr/bin/pkexec /usr/local/libexec/apcshow limits 10 3');
+calls[0].done(false,'Unknown command');
+check(app.page === 'limits' && !monitor.busy && calls.at(-1).argv.at(-1).includes('make control'));
+monitor.polling = false;
+check(press(app.card,'Save'));
+calls.at(-1).done(true,'Shutdown limits saved');
+check(app.page === null);
+monitor.polling = false;
+app.render();
+check(press(app.card,'Change  →'));
+monitor.data = {...monitor.data,controls:false,online:false,status:'ONBATT'};
+app.render();
+check(!labels(app.card).includes('Save'));
+app.page = null;
 const usb = {driver:'USB UPS Driver',controls:true,alarm:'No alarm'};
 const sound = display(usb,[]);
 check(sound.includes('Off') && !sound.includes('Self-test') && !sound.includes('Battery replacement'));

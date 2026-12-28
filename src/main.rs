@@ -59,6 +59,7 @@ fn parse(raw: &str) -> Result<Value> {
         "output":number("OUTPUTV"),"temperature":number("ITEMP"),
         "transferReason":field("LASTXFER").filter(|r| !matches!(*r, "No transfers since turnon" | "UNKNOWN EVENT")),
         "transferTime":field("XONBATT"),
+        "limitCharge":number("MBATTCHG"),"limitMinutes":number("MINTIMEL"),
         "test":field("SELFTEST"),"date":field("BATTDATE"),"alarm":field("ALARMDEL"),
         "onBattery":number("TONBATT"),"transfers":number("NUMXFERS"),"version":get("VERSION")
     }))
@@ -191,7 +192,7 @@ mod tests {
 
     #[test]
     fn regulated_mains() {
-        let d = parse("STATUS   : BOOST ONLINE \nLINEV    : 208.8 Volts\nOUTPUTV  : 233.9 Volts\nITEMP    : 30.6 C\nLOADPCT  : 12.3 Percent\nNOMPOWER : 700 Watts").unwrap();
+        let d = parse("STATUS   : BOOST ONLINE \nLINEV    : 208.8 Volts\nOUTPUTV  : 233.9 Volts\nITEMP    : 30.6 C\nMBATTCHG : 5 Percent\nMINTIMEL : 3 Minutes\nLOADPCT  : 12.3 Percent\nNOMPOWER : 700 Watts").unwrap();
         assert_eq!(d["online"], true);
         assert_eq!(d["status"], "BOOST ONLINE");
         assert_eq!(
@@ -201,6 +202,7 @@ mod tests {
         assert_eq!(d["line"], 208.8);
         assert_eq!(d["output"], 233.9);
         assert_eq!(d["temperature"], 30.6);
+        assert_eq!((&d["limitCharge"], &d["limitMinutes"]), (&5.0.into(), &3.0.into()));
         assert!((d["watts"].as_f64().unwrap() - 86.1).abs() < 0.001);
         let trim = parse("STATUS : TRIM ONLINE").unwrap();
         assert_eq!(trim["online"], true);

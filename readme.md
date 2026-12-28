@@ -91,6 +91,7 @@ make control
 Controls require utility power. The dashboard offers self-test, battery date and USB alarm controls only when the UPS reports `SELFTEST`, `BATTDATE` and `ALARMDEL`, respectively. These fields suggest support but do not guarantee it. The helper checks the actual `apctest` menu before sending a command.
 
 - **Self-test** starts a battery test. The expanded view shows the last reported result.
+- **Computer shutdown** sets the charge (`BATTERYLEVEL`, 5–50%) and runtime (`MINUTES`, 3–30 minutes) at which apcupsd shuts the computer down on battery power. The runtime limit cannot exceed half of the current estimate. The previous configuration is kept in `/etc/apcupsd/apcupsd.conf.apcshow-backup`. If apcupsd does not confirm the new values, the old file is restored. The third condition, `TIMEOUT`, is neither shown nor changed.
 - **Battery replacement** writes the replacement date (`BATTDATE`). The UPS manufacture date is a separate field (`MANDATE`).
 - **Alarm** offers on/off controls in USB mode. In Modbus mode, use the UPS front panel.
 

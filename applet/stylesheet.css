@@ -46,6 +46,10 @@
 .apc-events { spacing: 9px; }
 .apc-link { background-color: transparent; color: #86baff; padding: 3px 6px; }
 .apc-total { background-color: #253142; border-radius: 9px; padding: 10px 14px; }
+.apc-plan { background-color: #1e2a39; border-radius: 9px; padding: 14px 16px; spacing: 9px; }
+.apc-stepper { background-color: #253142; border-radius: 9px; padding: 3px; spacing: 4px; }
+.apc-step { font-size: 18px; padding: 5px 0; min-width: 36px; border-radius: 7px; }
+.apc-step-value { min-width: 78px; text-align: center; }
 .apc-compact .apc-footer { border-color: #393e49; padding-top: 11px; }
 
 .apc-notice {

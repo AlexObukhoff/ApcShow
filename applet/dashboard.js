@@ -4,7 +4,7 @@ const Settings = imports.ui.settings;
 const Mainloop = imports.mainloop;
 const Main = imports.ui.main;
 const BoxPointer = imports.ui.boxpointer;
-const {St, Gio, GLib} = imports.gi;
+const {St, Gio, GLib, Pango} = imports.gi;
 
 const mint = '#63e4b4', blue = '#86baff', amber = '#ffbe68', red = '#ff8383', muted = '#aab5c7';
 let russian = {};
@@ -167,6 +167,16 @@ function eventRow(event, showDay) {
     box.add(text,{expand:true,...top});
     box.add(label(event.active ? tr('now') : event.seconds == null ? '' : duration(event.seconds),'white',14,true),top);
     return box;
+}
+
+const clamp = (value, min, max) => Math.max(min,Math.min(max,value));
+
+// The charge estimate is linear. A real battery discharges unevenly.
+function shutdownPlan(d, limits) {
+    if (!(d.minutes > 0 && d.charge > 0)) return null;
+    const byCharge = d.minutes*Math.min(1,limits.charge/d.charge);
+    const reserve = Math.min(d.minutes,Math.max(byCharge,limits.minutes));
+    return {total:d.minutes,reserve,work:d.minutes-reserve,chargeFirst:byCharge >= limits.minutes};
 }
 
 function statusNotice(previous, data) {
@@ -673,9 +683,11 @@ class Dashboard {
         const d = this.data, big = this.expanded, card = this.card;
         const alarm = d.driver === 'USB UPS Driver' && !!d.alarm;
         const actions = !!(d.test || d.date || alarm);
-        const controlsAvailable = big && actions && d.controls && GLib.file_test(helper,GLib.FileTest.IS_EXECUTABLE);
+        const canControl = !!(big && d.controls && GLib.file_test(helper,GLib.FileTest.IS_EXECUTABLE));
+        const controlsAvailable = canControl && actions;
+        const hasLimits = d.limitCharge != null && d.limitMinutes != null;
         const events = (d.events || []).filter(e => eventKinds[e.kind]);
-        const layout = JSON.stringify([language,big,this.journal,d.events,this.span,d.error,this.monitor.servicing,d.model,d.status,
+        const layout = JSON.stringify([language,big,this.page,this.draft,canControl,d.limitCharge,d.limitMinutes,d.events,this.span,d.error,this.monitor.servicing,d.model,d.status,
             d.online,d.controls,controlsAvailable,d.driver,d.test,d.alarm,d.date,batteryAge(d.date) >= BATTERY_YEARS,
             [d.line,d.battery,d.watts,d.load,d.charge,d.minutes,d.onBattery,d.output,d.temperature].map(Number.isFinite),
             d.load > 100,!!d.historyError,!!d.restoreError,!!d.eventsError]);
@@ -747,11 +759,12 @@ class Dashboard {
             load.add(redraw(loadBar(() => this.data.load)),{expand:true,x_fill:true,y_fill:false,y_align:St.Align.MIDDLE});
             add(load);
         }
-        const openJournal = open => {
-            this.journal = open;
+        const open = page => {
+            this.page = page;
             this.render();
         };
-        if (big && this.journal && events.length) {
+        if (this.page === 'limits' && canControl && hasLimits) return this.renderLimits(add,live,redraw);
+        if (big && this.page === 'journal' && events.length) {
             const outages = events.filter(e => e.kind === 'outage');
             add(row(label(tr('Power events'),'white',16,true),label(tr('since')+' '+eventDay(d.eventsSince),muted)));
             const total = new St.BoxLayout({style_class:'apc-row apc-total'});
@@ -769,7 +782,7 @@ class Dashboard {
             scroll.set_policy(St.PolicyType.NEVER,St.PolicyType.AUTOMATIC);
             scroll.add_actor(list);
             add(scroll);
-            add(buttonRow([button(tr('←  Back to charts'),() => openJournal(false))]));
+            add(buttonRow([button(tr('←  Back to charts'),() => open(null))]));
             return;
         }
         const charts = [];
@@ -854,7 +867,7 @@ class Dashboard {
         if (big && events.length) {
             const recent = new St.BoxLayout({vertical:true,style_class:'apc-footer apc-events'});
             recent.add_actor(row(label(tr('Power events'),'white',16,true),
-                button(tr('All events  →'),() => openJournal(true),'apc-link')));
+                button(tr('All events  →'),() => open('journal'),'apc-link')));
             for (const event of events.slice(0,3)) recent.add_actor(eventRow(event,true));
             add(recent);
         }
@@ -874,6 +887,15 @@ class Dashboard {
             if (Number.isFinite(batteryAge(d.date))) footer.add_actor(row(label(tr('Battery age'),muted),
                 live(data => fmt(batteryAge(data.date),' '+tr('years'),1),old ? amber : muted)));
             if (d.test) footer.add_actor(row(label(tr('Last self-test'),muted),label(tr(d.test),muted)));
+            if (hasLimits) {
+                const limits = row(label(tr('Computer shutdown'),muted),label(tr('at')+' '+fmt(d.limitCharge,'%')+' '+
+                    tr('or')+' '+fmt(d.limitMinutes,' '+tr('min')),muted));
+                if (canControl) limits.add_actor(button(tr('Change  →'),() => {
+                    this.draft = {charge:clamp(d.limitCharge,5,50),minutes:clamp(d.limitMinutes,3,30)};
+                    open('limits');
+                },'apc-link'));
+                footer.add_actor(limits);
+            }
             if (controlsAvailable) {
                 if (d.test) controls.push(button(tr('Self-test'),()=>this.action('test',tr('Start a self-test')),'apc-primary'));
                 if (d.date) controls.push(button(tr('Battery replacement'),()=>this.action('date',tr('Save battery replacement date'))));
@@ -895,6 +917,86 @@ class Dashboard {
         add(footer);
     }
 
+    renderLimits(add, live, redraw) {
+        const d = this.data, draft = this.draft;
+        const text = (value,size) => {
+            const actor = label(value,muted,size);
+            actor.clutter_text.line_wrap = true;
+            actor.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+            return actor;
+        };
+        const close = () => {
+            this.page = null;
+            this.render();
+        };
+        add(label(tr('Computer shutdown'),'white',16,true));
+        add(text(tr('On battery power, the computer shuts down as soon as either limit is reached.'),14));
+        const stepper = (name,key,current,unit,step,min,max) => {
+            const change = by => () => {
+                this.draft = {...draft,[key]:clamp(draft[key]+by,min,max)};
+                this.render();
+            };
+            const names = new St.BoxLayout({vertical:true,style:'spacing: 3px;'});
+            names.add_actor(label(name,'white'));
+            names.add_actor(label(tr('Current')+': '+fmt(current,unit),muted,13));
+            const value = label(fmt(draft[key],unit),'white',18,true);
+            value.add_style_class_name('apc-step-value');
+            const box = new St.BoxLayout({style_class:'apc-stepper'});
+            box.add_actor(button('−',change(-step),'apc-step'));
+            box.add(value,{y_fill:false,y_align:St.Align.MIDDLE});
+            box.add_actor(button('+',change(step),'apc-step'));
+            add(row(names,box));
+        };
+        stepper(tr('Remaining charge'),'charge',d.limitCharge,'%',5,5,50);
+        // The helper also refuses more than half of the current runtime.
+        const most = d.minutes == null ? 30 : clamp(Math.floor(d.minutes/2),3,30);
+        stepper(tr('Remaining runtime'),'minutes',d.limitMinutes,' '+tr('min'),1,3,most);
+        if (shutdownPlan(d,draft)) {
+            const plan = data => shutdownPlan(data,draft) || {total:0,reserve:0,work:0};
+            const about = minutes => '≈ '+fmt(minutes,' '+tr('min'));
+            const box = new St.BoxLayout({vertical:true,style_class:'apc-plan'});
+            box.add_actor(row(label(tr('At the current load'),'white',14,true),live(data => tr('total')+' '+about(plan(data).total),muted)));
+            box.add_actor(redraw(drawing('height: 14px;',(cr,w,h) => {
+                const {total,work} = plan(this.data);
+                if (!total) return;
+                const split = Math.round(w*work/total);
+                cr.setSourceRGB(.39,.89,.71);
+                cr.rectangle(0,0,Math.max(0,split-2),h);
+                cr.fill();
+                cr.setSourceRGB(1,.75,.41);
+                cr.rectangle(split+1,0,w-split-1,h);
+                cr.fill();
+            })));
+            box.add_actor(row(live(data => tr('Running')+' '+about(plan(data).work),mint,13),
+                live(data => tr('Left for shutdown')+' '+about(plan(data).reserve),amber,13)));
+            box.add_actor(live(data => plan(data).chargeFirst ? tr('The charge limit is reached first.') :
+                tr('The runtime limit is reached first.'),muted,13));
+            add(box);
+        }
+        add(text(tr('An administrator password is required. apcupsd restarts and monitoring pauses briefly.'),13));
+        add(buttonRow([button(tr('Cancel'),close),button(tr('Save'),() => {
+            if (draft.charge === d.limitCharge && draft.minutes === d.limitMinutes) return close();
+            if (this.monitor.busy) return;
+            if (!this.desktop) this.host.menu.close();
+            this.monitor.busy = true;
+            this.runHelper(['limits',String(draft.charge),String(draft.minutes)],success => {
+                if (success) this.page = null;
+            });
+        },'apc-primary')]));
+    }
+
+    runHelper(args, done) {
+        execute(['/usr/bin/pkexec',helper,...args], (success,output) => {
+            this.monitor.busy = false;
+            done?.(success);
+            this.monitor.refresh();
+            if (args[0] === 'limits' && output.includes('Unknown command'))
+                output = 'Run make control in the project folder to update controls';
+            execute(['/usr/bin/zenity',success ? '--info' : '--error','--no-markup',
+                '--title=APC Show','--ok-label='+tr('Close'),'--text='+(translatedLines(output) || (success ? tr('Command sent') : tr('Command cancelled')))],()=>{});
+        });
+    }
+
     action(op, title) {
         if (this.monitor.busy) return;
         if (!this.desktop) this.host.menu.close();
@@ -906,14 +1008,7 @@ class Dashboard {
             execute(['/usr/bin/zenity','--question','--title=APC Show','--default-cancel',
                 '--ok-label='+tr('Continue'),'--cancel-label='+tr('Cancel'),'--no-markup','--text='+message], approved => {
                 if (!approved) {this.monitor.busy = false; return;}
-                const args = ['/usr/bin/pkexec',helper,op];
-                if (date) args.push(date);
-                execute(args, (success,output) => {
-                    this.monitor.busy = false;
-                    this.monitor.refresh();
-                    execute(['/usr/bin/zenity',success ? '--info' : '--error','--no-markup',
-                        '--title=APC Show','--ok-label='+tr('Close'),'--text='+(translatedLines(output) || (success ? tr('Command sent') : tr('Command cancelled')))],()=>{});
-                });
+                this.runHelper(date ? [op,date] : [op]);
             });
         };
         if (op === 'date') execute(['/usr/bin/zenity','--calendar','--date-format=%F',

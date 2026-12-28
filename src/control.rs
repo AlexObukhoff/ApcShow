@@ -1,8 +1,13 @@
 use crate::{status, Result};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+use std::{fs, path::Path};
 
 const RESTART_MARKER: &str = "/run/apcshow/restart";
+const CONFIG: &str = "/etc/apcupsd/apcupsd.conf";
+/// Exists only while new limits are unconfirmed. Recovery puts it back.
+const ORIGINAL_CONFIG: &str = "/run/apcshow/apcupsd.conf";
 const RECOVERY_WARNING: &str = "UPS monitoring has not been confirmed. Check apcupsd immediately.";
 
 fn battery_date(date: &str) -> Result<String> {
@@ -24,6 +29,84 @@ fn battery_date(date: &str) -> Result<String> {
         return Err("Check the battery replacement date".into());
     }
     Ok(format!("{}/{}/{}", &date[5..7], &date[8..], &date[..4]))
+}
+
+fn parse_limits(charge: &str, minutes: &str) -> Result<(u32, u32)> {
+    match (charge.parse(), minutes.parse()) {
+        (Ok(c @ 5..=50), Ok(m @ 3..=30)) => Ok((c, m)),
+        _ => Err("Shutdown limits must be 5-50% and 3-30 minutes".into()),
+    }
+}
+
+/// Rejects limits that would shut the computer down soon after an outage starts.
+fn check_reserve(data: &serde_json::Value, charge: u32, minutes: u32) -> Result<()> {
+    if data["charge"].as_f64().is_some_and(|now| f64::from(charge) >= now)
+        || data["minutes"].as_f64().is_some_and(|now| f64::from(minutes) * 2. > now)
+    {
+        return Err("The limits are too high for the current charge and runtime".into());
+    }
+    Ok(())
+}
+
+fn with_limits(config: &str, charge: u32, minutes: u32) -> Result<String> {
+    let mut found = [0, 0];
+    let mut out = String::with_capacity(config.len() + 8);
+    for line in config.split_inclusive('\n') {
+        let key = line.split_whitespace().next().unwrap_or_default();
+        if key.eq_ignore_ascii_case("BATTERYLEVEL") {
+            found[0] += 1;
+            out += &format!("BATTERYLEVEL {charge}\n");
+        } else if key.eq_ignore_ascii_case("MINUTES") {
+            found[1] += 1;
+            out += &format!("MINUTES {minutes}\n");
+        } else {
+            out += line;
+        }
+    }
+    if found != [1, 1] {
+        return Err("apcupsd.conf must contain one BATTERYLEVEL and one MINUTES line".into());
+    }
+    Ok(out)
+}
+
+fn replace_config(text: &str) -> Result<()> {
+    let path = fs::canonicalize(CONFIG)?;
+    let temp = path.with_extension("conf.apcshow-new");
+    fs::write(&temp, text)?;
+    fs::set_permissions(&temp, fs::metadata(&path)?.permissions())?;
+    fs::File::open(&temp)?.sync_all()?;
+    fs::rename(temp, path)?;
+    Ok(())
+}
+
+/// Any error leaves ORIGINAL_CONFIG behind, so `recover` rolls the change back.
+fn set_limits(data: &serde_json::Value, charge: u32, minutes: u32) -> Result<()> {
+    check_reserve(data, charge, minutes)?;
+    let config = fs::read_to_string(CONFIG)?;
+    let changed = with_limits(&config, charge, minutes)?;
+    fs::copy(CONFIG, format!("{CONFIG}.apcshow-backup"))?;
+    fs::File::create(RESTART_MARKER)?;
+    fs::write(ORIGINAL_CONFIG, config)?;
+    replace_config(&changed)?;
+    if !Command::new("/usr/bin/systemctl")
+        .args(["restart", "apcupsd.service"])
+        .status()?
+        .success()
+    {
+        return Err("Could not restart apcupsd".into());
+    }
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(40) {
+        if status().is_ok_and(|d| {
+            d["limitCharge"] == f64::from(charge) && d["limitMinutes"] == f64::from(minutes)
+        }) {
+            fs::remove_file(ORIGINAL_CONFIG)?;
+            println!("Shutdown limits saved");
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    Err("apcupsd did not confirm the new limits".into())
 }
 
 pub fn supported(data: &serde_json::Value) -> bool {
@@ -51,7 +134,12 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
     let alarm = matches!(args, [op] if op == "mute" || op == "sound");
+    let limits = match args {
+        [op, charge, minutes] if op == "limits" => Some(parse_limits(charge, minutes)?),
+        _ => None,
+    };
     let (option, menu, prompt, answer) = match args {
+        _ if limits.is_some() => ("", "", "", String::new()),
         [op] if op == "test" => ("2", "2)  Perform self-test", "", "".to_owned()),
         [op, date] if op == "date" => (
             "4",
@@ -107,6 +195,9 @@ pub fn run(args: &[String]) -> Result<()> {
     if alarm && data["driver"] != "USB UPS Driver" {
         return Err("In Modbus mode, adjust the alarm on the UPS panel".into());
     }
+    if let Some((charge, minutes)) = limits {
+        return set_limits(&data, charge, minutes);
+    }
     std::fs::File::create(RESTART_MARKER)?;
     if !Command::new("/usr/bin/systemctl")
         .args(["stop", "apcupsd.service"])
@@ -139,17 +230,21 @@ fn recover() -> Result<()> {
     if !std::path::Path::new(RESTART_MARKER).try_exists()? {
         return Ok(());
     }
+    let rollback = Path::new(ORIGINAL_CONFIG).try_exists()?;
+    if rollback {
+        replace_config(&fs::read_to_string(ORIGINAL_CONFIG)?)?;
+    }
     if Command::new("/usr/bin/flock")
         .args([
             "/run/apcshow-modbus.lock",
             "/usr/bin/systemctl",
-            "start",
+            if rollback { "restart" } else { "start" },
             "apcupsd.service",
         ])
         .status()?
         .success()
     {
-        for _ in 0..3 {
+        for _ in 0..10 {
             if status().is_ok() {
                 return Ok(());
             }
@@ -248,6 +343,25 @@ mod tests {
         for bad in ["2025-02-29", "1\n", "2025-01-01\n1", "2099-01-01"] {
             assert!(battery_date(bad).is_err())
         }
+    }
+    #[test]
+    fn shutdown_limits() {
+        assert_eq!(parse_limits("10", "5").unwrap(), (10, 5));
+        for (c, m) in [("4", "5"), ("51", "5"), ("10", "2"), ("10", "31"), ("10\n", "5"), ("-10", "5"), ("", "")] {
+            assert!(parse_limits(c, m).is_err());
+        }
+        let conf = "# BATTERYLEVEL 1\nBATTERYLEVEL 5\r\n#MINUTES 9\n  minutes 3 # note\nTIMEOUT 0";
+        assert_eq!(
+            with_limits(conf, 10, 6).unwrap(),
+            "# BATTERYLEVEL 1\nBATTERYLEVEL 10\n#MINUTES 9\nMINUTES 6\nTIMEOUT 0"
+        );
+        for bad in ["", "MINUTES 3\n", "BATTERYLEVEL 5\nMINUTES 3\nMINUTES 4\n"] {
+            assert!(with_limits(bad, 10, 6).is_err());
+        }
+        let now = serde_json::json!({"charge":100.0,"minutes":12.0});
+        assert!(check_reserve(&now, 50, 6).is_ok());
+        assert!(check_reserve(&now, 50, 7).is_err());
+        assert!(check_reserve(&serde_json::json!({"charge":10.0}), 10, 3).is_err());
     }
     #[test]
     fn command_results() {
