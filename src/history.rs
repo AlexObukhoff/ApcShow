@@ -18,7 +18,12 @@ pub fn record(data: &mut Value, restore: bool) -> Result<()> {
         .filter(|p| p.is_absolute())
         .or_else(|| env::var_os("HOME").map(|p| Path::new(&p).join(".cache")))
         .ok_or("Home directory unavailable")?;
-    save(&cache.join("apcshow"), data, now, restore)
+    let dir = cache.join("apcshow");
+    let saved = save(&dir, data, now, restore);
+    if let Err(err) = crate::events::add(data, &dir) {
+        data["eventsError"] = err.to_string().into();
+    }
+    saved
 }
 
 fn save(dir: &Path, data: &mut Value, now: u64, restore: bool) -> Result<()> {

@@ -66,6 +66,12 @@ Hover over either chart to see both readings at the same time. **Auto** fits the
 
 APC Show restores the last 24 hours from hourly files in `$XDG_CACHE_HOME/apcshow` (usually `~/.cache/apcshow`). It records timestamps, input, output and battery voltages, UPS status, load power, load percentage, charge, runtime and a device identifier derived from the serial number. The raw serial number is not stored. Without a serial number, devices of the same model share history. History recorded before device identifiers were introduced is shown only for the first UPS seen after the upgrade. It removes expired files on startup and at the start of a new hour. Damaged records are skipped with a warning. New readings are saved even when restoration fails. Recording stops when both widgets are disabled.
 
+### Power events
+
+The expanded view lists the last three power events: outages, self-tests, lost UPS connection, computer shutdowns and battery problems. **All events** replaces the charts with the full list. The data comes from `/var/log/apcupsd.events`, which apcupsd trims to the size set by `EVENTSFILEMAX`. Connection losses caused by stopping `apcupsd` are hidden. Self-tests started from the widget are not listed because `apcupsd` is stopped while they run.
+
+apcupsd reports the reason for the last transfer to battery (`LASTXFER`) until it restarts. APC Show saves it in `reasons.json` next to the history. Reasons are missing for outages that happened while both widgets were off.
+
 ### Notifications
 
 With the panel applet enabled, a five-second popup appears next to the panel icon when the UPS changes state or communication is lost or restored. It shows input voltage and load power on utility power, or charge and estimated runtime on battery. Click the icon to dismiss the popup and open the menu.

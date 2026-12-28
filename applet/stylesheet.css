@@ -43,6 +43,9 @@
 .apc-primary { background-color: #63e4b4; color: #17202c; }
 .apc-primary:hover, .apc-primary:focus { background-color: #94f5ce; }
 .apc-footer { border-top: 1px solid #334051; padding-top: 15px; spacing: 13px; }
+.apc-events { spacing: 9px; }
+.apc-link { background-color: transparent; color: #86baff; padding: 3px 6px; }
+.apc-total { background-color: #253142; border-radius: 9px; padding: 10px 14px; }
 .apc-compact .apc-footer { border-color: #393e49; padding-top: 11px; }
 
 .apc-notice {

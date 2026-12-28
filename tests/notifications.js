@@ -6,7 +6,7 @@ for (const [,key] of code.matchAll(/\btr\('([^']+)'\)/g)) {
     if (!catalog[key]) throw Error('Missing translation: '+key);
 }
 const load = new Function('imports','catalog','global','const module = {};\n'+code +
-    '\nrussian = catalog; return {Dashboard,Monitor, statusNotice, selectLanguage, tr, mockExecute:fn => execute=fn};');
+    '\nrussian = catalog; return {Dashboard,Monitor, statusNotice, selectLanguage, tr, eventKinds, duration, mockExecute:fn => execute=fn};');
 const timers = new Map();
 const mainloop = {
     timeout_add_seconds(seconds, fn) { timers.set(fn, seconds); return fn; },
@@ -22,6 +22,7 @@ class Actor {
     destroy_all_children() { this.children = []; }
     set_style_class_name() {}
     set_style() {}
+    set_policy() {}
     connect(signal,fn) { this[signal] = fn; }
     queue_repaint() { this.redrawn = true; }
     set_text(text) { this.text = text; }
@@ -57,9 +58,9 @@ const platform = {
     ui: {popupMenu:{PopupMenuItem:Item,PopupSubMenuMenuItem:Submenu},applet:{TextIconApplet:class {}}, main:{uiGroup:new Actor()},
         boxpointer:{BoxPointer:Popup,PopupAnimation:{FULL:1}}},
     gi: {GLib:{__proto__:GLib,file_get_contents:p => GLib.file_get_contents(p.replace('desklet/ru.json','applet/ru.json')),file_test:path => path === '/run/apcshow/restart' ? maintenance : installed},
-        St:{Label:Actor,DrawingArea:Actor,Button:Actor, BoxLayout:Actor, Align:{MIDDLE:1}}}
+        St:{Label:Actor,DrawingArea:Actor,Button:Actor, BoxLayout:Actor, ScrollView:Actor, PolicyType:{}, Align:{MIDDLE:1,START:0}}}
 };
-const {Dashboard,Monitor,statusNotice,selectLanguage,tr,mockExecute} = load(platform,catalog,shell);
+const {Dashboard,Monitor,statusNotice,selectLanguage,tr,eventKinds,duration,mockExecute} = load(platform,catalog,shell);
 const mains = {status:'ONLINE',label:'Utility power',online:true,line:230,color:'#68e2b2'};
 const boost = {...mains,status:'BOOST ONLINE',label:'Utility · Boost',line:208.8};
 const trim = {...mains,status:'ONLINE TRIM',label:'Utility · Trim'};
@@ -207,6 +208,29 @@ const fresh = display({date:isoDate(.5)},[]);
 check(!fresh.includes(warning) && fresh.includes('0.5 years'));
 app.expanded = false;
 check(display({date:isoDate(3.5)},[]).includes(warning) && !display({date:isoDate(.5)},[]).includes(warning));
+app.expanded = true;
+for (const [,name] of Object.values(eventKinds)) check(catalog[name]);
+check(['0 s','8 s','3 min 12 s','2 min','1 h 5 min','2 h'].join() === [0,8,192,120,3930,7205].map(duration).join());
+const at = (day,hour) => new Date(2026,11,day,hour,6).getTime();
+const events = [{time:at(28,14),kind:'outage',seconds:192,active:false,reason:'Low line voltage'},
+    {time:at(28,10),kind:'test',seconds:9,active:false},{time:at(19,16),kind:'lost',seconds:120,active:false},
+    {time:at(6,13),kind:'outage',seconds:8,active:false},{time:at(5,9),kind:'future',seconds:1}];
+const journal = {line:230,events,eventsSince:at(5,8)};
+const recent = display(journal,['Input voltage']);
+check(recent.includes('28 Dec, 14:06') && recent.includes('3 min 12 s') && recent.includes('Reason: Low line voltage'));
+check(recent.includes('19 Dec, 16:06') && !recent.includes('6 Dec, 13:06'));
+const press = (actor,name) => actor.label === name ? (actor.clicked(),true) : actor.children.some(c => press(c,name));
+check(press(app.card,'All events  →'));
+const all = labels(app.card);
+check(['since 5 Dec','Outages: 2','On battery: 3 min 20 s','6 Dec','13:06','8 s'].every(t => all.includes(t)));
+check(!all.includes('Input voltage') && all.filter(t => t === '28 Dec').length === 1);
+app.render();
+monitor.data = {...monitor.data,charge:81,events:[{time:at(29,1),kind:'outage',seconds:null,active:true},...events]};
+app.render();
+check(labels(app.card).includes('now') && labels(app.card).includes('On battery: ≥ 3 min 20 s'));
+check(press(app.card,'←  Back to charts') && labels(app.card).includes('Input voltage'));
+app.expanded = false;
+check(!display(journal,['Input voltage']).includes('Power events') && labels(app.card).includes('Details  ↓'));
 app.expanded = true;
 installed = true;
 const usb = {driver:'USB UPS Driver',controls:true,alarm:'No alarm'};

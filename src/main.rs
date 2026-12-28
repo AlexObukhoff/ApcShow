@@ -1,4 +1,5 @@
 mod control;
+mod events;
 mod history;
 use serde_json::{json, Value};
 use std::{
@@ -56,6 +57,8 @@ fn parse(raw: &str) -> Result<Value> {
         "charge":number("BCHARGE"),"minutes":number("TIMELEFT"),
         "battery":number("BATTV"),"line":number("LINEV"),"load":load,"watts":watts,
         "output":number("OUTPUTV"),"temperature":number("ITEMP"),
+        "transferReason":field("LASTXFER").filter(|r| !matches!(*r, "No transfers since turnon" | "UNKNOWN EVENT")),
+        "transferTime":field("XONBATT"),
         "test":field("SELFTEST"),"date":field("BATTDATE"),"alarm":field("ALARMDEL"),
         "onBattery":number("TONBATT"),"transfers":number("NUMXFERS"),"version":get("VERSION")
     }))

@@ -6,7 +6,7 @@ const Main = imports.ui.main;
 const BoxPointer = imports.ui.boxpointer;
 const {St, Gio, GLib} = imports.gi;
 
-const mint = '#63e4b4', blue = '#86baff', amber = '#ffbe68', muted = '#aab5c7';
+const mint = '#63e4b4', blue = '#86baff', amber = '#ffbe68', red = '#ff8383', muted = '#aab5c7';
 let russian = {};
 let language = 'en';
 
@@ -129,6 +129,44 @@ const BATTERY_YEARS = 3;
 function batteryAge(date, now = Date.now()) {
     const years = /^\d{4}-\d\d-\d\d$/.test(date) ? (now-Date.parse(date))/31557600000 : NaN;
     return years >= 0 ? years : NaN;
+}
+
+const eventKinds = {
+    outage:[amber,'Power outage'],
+    test:[mint,'Self-test'],
+    lost:[red,'No connection to UPS'],
+    shutdown:[red,'Computer shutdown started'],
+    replace:[red,'Replace battery'],
+    detached:[red,'Battery disconnected']
+};
+
+function duration(seconds) {
+    const parts = [[Math.floor(seconds/3600),'h'],[Math.floor(seconds/60)%60,'min'],[seconds%60,'s']];
+    const first = parts.findIndex(([n]) => n > 0);
+    return (first < 0 ? parts.slice(2) : parts.slice(first,first+2).filter(([n]) => n > 0))
+        .map(([n,unit]) => n+' '+tr(unit)).join(' ');
+}
+
+function eventDay(time) {
+    const date = new Date(time);
+    return date.getDate()+' '+tr('Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec').split(' ')[date.getMonth()];
+}
+
+function eventRow(event, showDay) {
+    const [color,name] = eventKinds[event.kind];
+    const clock = GLib.DateTime.new_from_unix_local(Math.floor(event.time/1000)).format('%H:%M');
+    const when = label(showDay ? eventDay(event.time)+', '+clock : clock,muted);
+    when.set_width?.((showDay ? 96 : 48)*global.ui_scale);
+    const text = new St.BoxLayout({vertical:true,style:'spacing: 2px;'});
+    text.add_actor(label(tr(name),'white'));
+    if (event.reason) text.add_actor(label(tr('Reason')+': '+tr(event.reason),muted,13));
+    const box = new St.BoxLayout({style:'spacing: 10px;'});
+    const top = {y_fill:false,y_align:St.Align.START};
+    box.add(label('●',color,12),top);
+    box.add(when,top);
+    box.add(text,{expand:true,...top});
+    box.add(label(event.active ? tr('now') : event.seconds == null ? '' : duration(event.seconds),'white',14,true),top);
+    return box;
 }
 
 function statusNotice(previous, data) {
@@ -636,16 +674,17 @@ class Dashboard {
         const alarm = d.driver === 'USB UPS Driver' && !!d.alarm;
         const actions = !!(d.test || d.date || alarm);
         const controlsAvailable = big && actions && d.controls && GLib.file_test(helper,GLib.FileTest.IS_EXECUTABLE);
-        const layout = JSON.stringify([language,big,this.span,d.error,this.monitor.servicing,d.model,d.status,
+        const events = (d.events || []).filter(e => eventKinds[e.kind]);
+        const layout = JSON.stringify([language,big,this.journal,d.events,this.span,d.error,this.monitor.servicing,d.model,d.status,
             d.online,d.controls,controlsAvailable,d.driver,d.test,d.alarm,d.date,batteryAge(d.date) >= BATTERY_YEARS,
             [d.line,d.battery,d.watts,d.load,d.charge,d.minutes,d.onBattery,d.output,d.temperature].map(Number.isFinite),
-            d.load > 100,!!d.historyError,!!d.restoreError]);
+            d.load > 100,!!d.historyError,!!d.restoreError,!!d.eventsError]);
         const now = Date.now();
         if (this.layout === layout) {
             if (!d.error) {
-                this.axis.update(this.monitor.history,now);
+                this.axis?.update(this.monitor.history,now);
                 for (const update of this.updates) update(d);
-                const hovered = this.axis.areas.find(area => area.hover);
+                const hovered = this.axis?.areas.find(area => area.hover);
                 if (hovered) this.axis.hover(hovered);
             }
             return;
@@ -707,6 +746,31 @@ class Dashboard {
             load.add(live(data => fmt(data.load,'%',1),d.load > 100 ? '#ff8383' : blue,16,true));
             load.add(redraw(loadBar(() => this.data.load)),{expand:true,x_fill:true,y_fill:false,y_align:St.Align.MIDDLE});
             add(load);
+        }
+        const openJournal = open => {
+            this.journal = open;
+            this.render();
+        };
+        if (big && this.journal && events.length) {
+            const outages = events.filter(e => e.kind === 'outage');
+            add(row(label(tr('Power events'),'white',16,true),label(tr('since')+' '+eventDay(d.eventsSince),muted)));
+            const total = new St.BoxLayout({style_class:'apc-row apc-total'});
+            total.add(label(tr('Outages')+': '+outages.length,'white',14,true),{expand:true});
+            total.add_actor(label(tr('On battery')+': '+(outages.some(e => e.seconds == null) ? '≥ ' : '')+
+                duration(outages.reduce((sum,e) => sum+(e.seconds || 0),0)),'white',14,true));
+            add(total);
+            const list = new St.BoxLayout({vertical:true,style:'spacing: 9px;'});
+            let day;
+            for (const event of events) {
+                if (day !== eventDay(event.time)) list.add_actor(label(day = eventDay(event.time),muted,13));
+                list.add_actor(eventRow(event,false));
+            }
+            const scroll = new St.ScrollView({style:'max-height: 420px;'});
+            scroll.set_policy(St.PolicyType.NEVER,St.PolicyType.AUTOMATIC);
+            scroll.add_actor(list);
+            add(scroll);
+            add(buttonRow([button(tr('←  Back to charts'),() => openJournal(false))]));
+            return;
         }
         const charts = [];
         const volts = ' '+tr('V');
@@ -786,9 +850,17 @@ class Dashboard {
         };
         charts.forEach((chart,i) => plot(...chart,i === charts.length-1));
 
-        if (!charts.length && !readings.length && !actions && !d.historyError && !d.restoreError) return;
+        if (!charts.length && !readings.length && !actions && !events.length && !d.historyError && !d.restoreError) return;
+        if (big && events.length) {
+            const recent = new St.BoxLayout({vertical:true,style_class:'apc-footer apc-events'});
+            recent.add_actor(row(label(tr('Power events'),'white',16,true),
+                button(tr('All events  →'),() => openJournal(true),'apc-link')));
+            for (const event of events.slice(0,3)) recent.add_actor(eventRow(event,true));
+            add(recent);
+        }
         const footer = new St.BoxLayout({vertical:true,style_class:'apc-footer'});
         if (d.historyError) footer.add_actor(label(tr('Could not save history'),'#ffbe68',13));
+        if (d.eventsError) footer.add_actor(label(tr('Could not read power events'),amber,13));
         if (d.restoreError) footer.add_actor(label(tr('Some history records could not be read'),'#ffbe68',13));
         const toggle = () => {
             this.expanded = !big;
