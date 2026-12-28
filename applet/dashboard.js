@@ -6,7 +6,7 @@ const Main = imports.ui.main;
 const BoxPointer = imports.ui.boxpointer;
 const {St, Gio, GLib} = imports.gi;
 
-const mint = '#63e4b4', blue = '#86baff', muted = '#aab5c7';
+const mint = '#63e4b4', blue = '#86baff', amber = '#ffbe68', muted = '#aab5c7';
 let russian = {};
 let language = 'en';
 
@@ -78,6 +78,40 @@ function button(text, fn, style = '') {
 
 function fmt(value, unit, decimals = 0) {
     return Number.isFinite(value) ? value.toFixed(decimals).replace('.',tr('.')) + unit : '—';
+}
+
+function regulation(status) {
+    return /\bBOOST\b/.test(status) ? '↑' : /\bTRIM\b/.test(status) ? '↓' : '';
+}
+
+// Each state lasts until the next sample unless the history has a gap.
+function regulationRuns(points) {
+    const runs = [];
+    points.forEach((p,i) => {
+        const mark = regulation(p.status);
+        if (!mark) return;
+        const next = points[i+1];
+        const end = next && next.time-p.time <= MAX_GAP_MS ? next.time : p.time;
+        const last = runs[runs.length-1];
+        if (last && last.mark === mark && last.end === p.time) {
+            last.end = end;
+            last.points.push(p);
+        } else runs.push({mark,start:p.time,end,points:[p]});
+    });
+    return runs;
+}
+
+function regulationSummary(points, runs) {
+    // Samples recorded by older versions have no status.
+    if (!runs.length) return points.every(p => p.status) ? tr('No boost or trim') : '';
+    const kinds = [['↑',tr('Boost')],['↓',tr('Trim')]].filter(([mark]) => runs.some(r => r.mark === mark));
+    return kinds.map(([mark,name]) => {
+        const own = runs.filter(r => r.mark === mark), n = own.length;
+        const minutes = Math.round(own.reduce((sum,r) => sum+r.end-r.start,0)/60000);
+        const plural = language === 'ru' ? n%10 >= 2 && n%10 <= 4 && (n%100 < 12 || n%100 > 14) : n !== 1;
+        return (kinds.length > 1 ? mark+' ' : '▮ '+name+': ')+n+' '+tr(plural ? 'times' : 'time')+', '+
+            (minutes ? minutes : '< 1')+' '+tr('min');
+    }).join(' · ');
 }
 
 function statusNotice(previous, data) {
@@ -265,16 +299,20 @@ function graphColumns(points, xAt, yAt) {
     return columns;
 }
 
-function graph(axis, key, color, height, formatValue, digits = 1) {
+function graph(axis, key, color, height, formatValue, digits = 1, showRegulation = false) {
     const area = new St.DrawingArea({style: 'height: '+height+'px;', reactive: true, track_hover: true});
     axis.areas.push(area);
     area.connect('motion-event', axis.hover);
     area.connect('notify::hover', axis.hover);
-    let background, points, lo, hi;
+    let background, points, lo, hi, low, high, runs;
     function update() {
         points = axis.points.filter(p => Number.isFinite(p[key]));
+        runs = showRegulation ? regulationRuns(points) : [];
         const values = points.map(p => p[key]);
-        const min = Math.min(...values), max = Math.max(...values);
+        low = Math.min(...values);
+        high = Math.max(...values);
+        const outputs = runs.flatMap(r => r.points.map(p => p.output)).filter(Number.isFinite);
+        const min = Math.min(low,...outputs), max = Math.max(high,...outputs);
         const step = 10 ** -digits;
         const margin = Math.max(step,(max-min)*.2);
         lo = Math.max(0, Math.floor((min-margin)/step)*step);
@@ -287,13 +325,30 @@ function graph(axis, key, color, height, formatValue, digits = 1) {
         const [w,h] = actor.get_surface_size();
         const xAt = p => 3 + (w-6)*(p.time-axis.start)/(axis.end-axis.start);
         const edge = 6 * global.ui_scale;
-        const yAt = p => edge + (h-2*edge)*(hi-p[key])/(hi-lo);
+        const yOf = v => edge + (h-2*edge)*(hi-v)/(hi-lo);
+        const yAt = p => yOf(p[key]);
         if (!background || background.getWidth() !== w || background.getHeight() !== h) {
             background = new Cairo.ImageSurface(Cairo.Format.ARGB32,w,h);
             const cr = new Cairo.Context(background);
             cr.setSourceRGBA(.65,.77,.94,.13);
             for (const y of [edge,h/2,h-edge]) cr.rectangle(0,y,w,1);
             cr.fill();
+            for (const run of runs) {
+                const left = xAt({time:run.start}), right = Math.max(left+1,xAt({time:run.end}));
+                cr.setSourceRGBA(1,.75,.41,.17);
+                cr.rectangle(left,edge,right-left,h-2*edge);
+                cr.fill();
+                const output = graphColumns(run.points.filter(p => Number.isFinite(p.output)),xAt,p => yOf(p.output));
+                if (!output.length) continue;
+                for (const {x,y,start} of output) {
+                    if (start) cr.moveTo(x,y);
+                    else cr.lineTo(x,y);
+                }
+                cr.lineTo(right,output[output.length-1].y);
+                cr.setSourceRGB(1,.75,.41);
+                cr.setLineWidth(1.25);
+                cr.stroke();
+            }
             const columns = graphColumns(points,xAt,yAt);
             cr.setSourceRGBA(...rgb,.36);
             for (const {x,top,bottom} of columns) {
@@ -335,7 +390,10 @@ function graph(axis, key, color, height, formatValue, digits = 1) {
         if (nearest && Number.isFinite(nearest[key])) {
             const x = xAt(nearest), y = yAt(nearest), time = nearest.time, value = nearest[key];
             const stamp = GLib.DateTime.new_from_unix_local(Math.floor(time/1000)).format('%H:%M:%S');
-            const text = stamp+'   '+formatValue(value);
+            const mark = showRegulation ? regulation(nearest.status) : '';
+            const reading = mark && Number.isFinite(nearest.output) ?
+                fmt(value,'',digits)+' → '+formatValue(nearest.output) : formatValue(value);
+            const text = stamp+'   '+reading+(mark && '  '+mark);
             cr.setSourceRGBA(...rgb,.65);
             cr.rectangle(x-.5,0,1,h);
             cr.fill();
@@ -358,7 +416,8 @@ function graph(axis, key, color, height, formatValue, digits = 1) {
         }
         cr.$dispose();
     });
-    return {area, update, get lo() {return lo;}, get hi() {return hi;}};
+    return {area, update, get lo() {return lo;}, get hi() {return hi;}, get low() {return low;}, get high() {return high;},
+        get summary() {return regulationSummary(points,runs);}, get regulated() {return runs.length > 0;}};
 }
 
 // Cinnamon loads each widget in its own module, but both run in the same shell.
@@ -426,8 +485,8 @@ class Monitor {
             const end = lowerBound(this.history,now);
             if (start || end < this.history.length) this.history = this.history.slice(start,end);
             if (!d.error) {
-                const {line,battery,watts,load,charge,minutes} = d;
-                this.history.push({time:now,line,battery,watts,load,charge,minutes});
+                const {line,battery,watts,load,charge,minutes,output,status} = d;
+                this.history.push({time:now,line,battery,watts,load,charge,minutes,output,status});
             }
             this.servicing = !!d.error && GLib.file_test('/run/apcshow/restart',GLib.FileTest.EXISTS);
             for (const view of this.views) {
@@ -562,7 +621,7 @@ class Dashboard {
         const controlsAvailable = big && actions && d.controls && GLib.file_test(helper,GLib.FileTest.IS_EXECUTABLE);
         const layout = JSON.stringify([language,big,this.span,d.error,this.monitor.servicing,d.model,d.status,
             d.online,d.controls,controlsAvailable,d.driver,d.test,d.alarm,!!d.date,
-            [d.line,d.battery,d.watts,d.load,d.charge,d.minutes,d.onBattery].map(Number.isFinite),
+            [d.line,d.battery,d.watts,d.load,d.charge,d.minutes,d.onBattery,d.output,d.temperature].map(Number.isFinite),
             d.load > 100,!!d.historyError,!!d.restoreError]);
         const now = Date.now();
         if (this.layout === layout) {
@@ -604,13 +663,14 @@ class Dashboard {
         add(row(title,label('●  '+tr(d.label),d.color,14,true)));
 
         const readings = [[tr('Charge'),'charge','%'],[tr('Runtime left'),'minutes',' '+tr('min')],
-            [tr('On battery'),'onBattery',' '+tr('s')]].filter(([,key]) => d[key] != null);
+            [tr('On battery'),'onBattery',' '+tr('s')],
+            [tr('Temperature'),'temperature',' °C',1]].filter(([,key]) => d[key] != null);
         if (big && readings.length) {
             const metrics = new St.BoxLayout({style_class:'apc-metrics'});
-            for (const [name,key,unit] of readings) {
+            for (const [name,key,unit,digits] of readings) {
                 const col = new St.BoxLayout({vertical:true,style:'spacing: 3px;'});
                 col.add_actor(label(name,muted));
-                col.add_actor(live(data => fmt(data[key],unit),'white',26,true));
+                col.add_actor(live(data => fmt(data[key],unit,digits),'white',26,true));
                 metrics.add(col,{expand:true,x_fill:true});
             }
             add(metrics);
@@ -655,11 +715,15 @@ class Dashboard {
         const height = charts.length === 1 ? (big ? 116 : 86) : (big ? 78 : 64);
         const plot = (key,name,unit,color,digits,showTime = false) => {
             const formatValue = v => (key==='watts' ? '≈ ' : '') + fmt(v,unit,digits);
-            const series = graph(axis,key,color,height,formatValue,digits);
+            const series = graph(axis,key,color,height,formatValue,digits,big && key === 'line');
             this.updates.push(series.update);
             const area = redraw(series.area);
             const section = new St.BoxLayout({vertical:true,style_class:'apc-chart'});
-            section.add_actor(row(label(name,big ? 'white' : muted,big ? 16 : 15,big),
+            if (big && key === 'line' && d.output != null && regulation(d.status)) {
+                section.add_actor(row(label(tr('Voltage: input → output'),'white',16,true),
+                    live(data => fmt(data.line,'',digits),color,18,true),label('→',muted,18,true),
+                    live(data => fmt(data.output,'',digits),amber,18,true),label(tr('V'),color,18,true)));
+            } else section.add_actor(row(label(name,big ? 'white' : muted,big ? 16 : 15,big),
                 live(data => formatValue(data[key]),color,big ? 18 : 16,true)));
             if (big) {
                 const chart = new St.BoxLayout({style_class:'apc-row'});
@@ -672,6 +736,12 @@ class Dashboard {
                 chart.add(area,{expand:true,x_fill:true});
                 section.add_actor(chart);
             } else section.add_actor(area);
+            if (big && key === 'line') {
+                const events = [amber,muted].map(shade => live(() =>
+                    series.regulated === (shade === amber) ? series.summary : '',shade,13));
+                section.add_actor(row(live(() => tr('Min.')+' '+fmt(series.low,'',digits)+' · '+
+                    tr('Max.')+' '+fmt(series.high,unit,digits),muted,13),...events));
+            }
             if (showTime) {
                 const wait = label(tr('Collecting data…'),muted,13);
                 const scale = big ? redraw(timeScale(axis)) : row(

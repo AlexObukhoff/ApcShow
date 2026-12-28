@@ -55,6 +55,7 @@ fn parse(raw: &str) -> Result<Value> {
         "status":flags.join(" "),"label":label,"color":color,"online":online,
         "charge":number("BCHARGE"),"minutes":number("TIMELEFT"),
         "battery":number("BATTV"),"line":number("LINEV"),"load":load,"watts":watts,
+        "output":number("OUTPUTV"),"temperature":number("ITEMP"),
         "test":field("SELFTEST"),"date":field("BATTDATE"),"alarm":field("ALARMDEL"),
         "onBattery":number("TONBATT"),"transfers":number("NUMXFERS"),"version":get("VERSION")
     }))
@@ -187,7 +188,7 @@ mod tests {
 
     #[test]
     fn regulated_mains() {
-        let d = parse("STATUS   : BOOST ONLINE \nLINEV    : 208.8 Volts\nLOADPCT  : 12.3 Percent\nNOMPOWER : 700 Watts").unwrap();
+        let d = parse("STATUS   : BOOST ONLINE \nLINEV    : 208.8 Volts\nOUTPUTV  : 233.9 Volts\nITEMP    : 30.6 C\nLOADPCT  : 12.3 Percent\nNOMPOWER : 700 Watts").unwrap();
         assert_eq!(d["online"], true);
         assert_eq!(d["status"], "BOOST ONLINE");
         assert_eq!(
@@ -195,6 +196,8 @@ mod tests {
             d["status"]
         );
         assert_eq!(d["line"], 208.8);
+        assert_eq!(d["output"], 233.9);
+        assert_eq!(d["temperature"], 30.6);
         assert!((d["watts"].as_f64().unwrap() - 86.1).abs() < 0.001);
         let trim = parse("STATUS : TRIM ONLINE").unwrap();
         assert_eq!(trim["online"], true);

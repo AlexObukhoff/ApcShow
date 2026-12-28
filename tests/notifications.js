@@ -133,7 +133,7 @@ check(monitor.history.map(p=>p.time).join() === '10,100');
 refresh('--poll',{time:86400100});
 check(monitor.history.map(p=>p.time).join() === '100,86400100');
 
-check(Object.keys(monitor.history[1]).sort().join() === 'battery,charge,line,load,minutes,time,watts');
+check(Object.keys(monitor.history[1]).sort().join() === 'battery,charge,line,load,minutes,output,status,time,watts');
 let notices = 0;
 app.showNotice = () => notices++;
 monitor.busy = true;
@@ -191,6 +191,14 @@ for (const expanded of [false,true]) {
     display({load:0,line:0},['Input voltage','Load']);
     display({load:20,watts:140,line:230},['Input voltage','Load power']);
 }
+app.expanded = true;
+const steady = display({line:230,output:230,temperature:30.6},['Input voltage']);
+check(steady.includes('30.6 °C') && steady.includes('Min. 210.0 · Max. 230.0 V') && !steady.includes('No boost or trim'));
+const boosted = display({...boost,output:233.9},['Voltage: input → output']);
+check(boosted.includes('208.8') && boosted.includes('233.9') && boosted.includes('▮ Boost: 1 time, < 1 min'));
+app.expanded = false;
+check(!display({...boost,output:233.9},['Input voltage']).some(text => String(text).includes('Boost: 1')));
+app.expanded = true;
 installed = true;
 const usb = {driver:'USB UPS Driver',controls:true,alarm:'No alarm'};
 const sound = display(usb,[]);

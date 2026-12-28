@@ -52,15 +52,17 @@ Hover over the panel icon for battery voltage, the number of transfers to batter
 | On battery | Seconds spent on battery during the current outage (`TONBATT`). |
 | Load | Percentage of rated load (`LOADPCT`). Each of the 20 segments represents 5 percentage points. Above 100%, the bar turns red and the number shows the actual percentage. |
 | Input voltage | Utility voltage (`LINEV`). If unavailable, the chart shows battery voltage (`BATTV`). |
+| Boost and trim | Amber bands in the expanded view mark periods when the UPS raised or lowered the voltage. The amber line is the output voltage (`OUTPUTV`). The line below the chart shows the lowest and highest input voltage, and how often and for how long the UPS regulated it in the selected period. |
+| Temperature | Temperature reported by the UPS (`ITEMP`), shown in the expanded view. |
 | Load power | Estimated output in watts, calculated as `LOADPCT × NOMPOWER / 100`. The ≈ symbol marks the estimate. Wall consumption can differ because of conversion losses and battery charging. |
 
 Both widgets hide missing readings and keep reported zeros. The load bar needs `LOADPCT`. The dashboard selects up to two charts. It prefers input or battery voltage and load power or load percentage, then fills free slots with charge and runtime. A single chart gets more height. With no charts, the period selector disappears.
 
 ### Charts and history
 
-Hover over either chart to see both readings at the same time. **Auto** fits the available history to the chart, up to 24 hours in the expanded view and one hour in the compact view. **15 min**, **1 hour**, **6 hours**, and **24 hours** show fixed periods ending now. Gaps longer than 25 seconds remain blank.
+Hover over either chart to see both readings at the same time. **Auto** fits the available history to the chart, up to 24 hours in the expanded view and one hour in the compact view. **15 min**, **1 hour**, **6 hours**, and **24 hours** show fixed periods ending now. Gaps longer than 25 seconds remain blank. History saved by versions that did not record the UPS status has no boost or trim marks.
 
-APC Show restores the last 24 hours from hourly files in `$XDG_CACHE_HOME/apcshow` (usually `~/.cache/apcshow`). It records timestamps, input and battery voltages, load power, load percentage, charge, runtime and a device identifier derived from the serial number. The raw serial number is not stored. Without a serial number, devices of the same model share history. History recorded before device identifiers were introduced is shown only for the first UPS seen after the upgrade. It removes expired files on startup and at the start of a new hour. Damaged records are skipped with a warning. New readings are saved even when restoration fails. Recording stops when both widgets are disabled.
+APC Show restores the last 24 hours from hourly files in `$XDG_CACHE_HOME/apcshow` (usually `~/.cache/apcshow`). It records timestamps, input, output and battery voltages, UPS status, load power, load percentage, charge, runtime and a device identifier derived from the serial number. The raw serial number is not stored. Without a serial number, devices of the same model share history. History recorded before device identifiers were introduced is shown only for the first UPS seen after the upgrade. It removes expired files on startup and at the start of a new hour. Damaged records are skipped with a warning. New readings are saved even when restoration fails. Recording stops when both widgets are disabled.
 
 ### Notifications
 

@@ -1,7 +1,7 @@
 const Cairo = imports.cairo;
 const {GLib} = imports.gi;
 const [,source] = GLib.file_get_contents('applet/dashboard.js');
-const loadGraph = new Function('imports','global','const module = {};\n'+imports.byteArray.toString(source)+'\nreturn {graph,graphColumns,timeline,timeScale,powerIcon,loadBar};');
+const loadGraph = new Function('imports','global','const module = {};\n'+imports.byteArray.toString(source)+'\nreturn {graph,graphColumns,regulationRuns,regulationSummary,timeline,timeScale,powerIcon,loadBar};');
 let pointer;
 class DrawingArea {
     connect(signal, callback) { this[signal] = callback; }
@@ -18,7 +18,7 @@ class DrawingArea {
         return cr;
     }
 }
-const {graph,graphColumns,timeline,timeScale,powerIcon,loadBar} = loadGraph({
+const {graph,graphColumns,regulationRuns,regulationSummary,timeline,timeScale,powerIcon,loadBar} = loadGraph({
     cairo: Cairo,
     ui: {applet: {TextIconApplet: class {}}},
     gi: {GLib,St: {DrawingArea}}
@@ -133,3 +133,30 @@ pointer = 3 + 360*10000/now;
 chart['motion-event'](chart);
 if (!chart.text.endsWith('70 V') || series.hi < 70 || series.lo > 10)
     throw Error('Dense chart lost raw hover value or axis limits');
+
+// Boost and trim periods, including a gap, a legacy sample and a direct change of mode.
+const B = 'BOOST ONLINE', T = 'ONLINE TRIM', O = 'ONLINE';
+const regulated = [[0,220,O,220],[10000,208,B,233],[20000,209,B,234],[30000,221,O,221],
+    [40000,207,B,232],[100000,207,B,232],[110000,245,T,220],[120000,222,O,222]]
+    .map(([time,v,status,output]) => ({time,v,status,output}));
+const runs = regulationRuns(regulated);
+if (runs.map(r => [r.mark,r.start,r.end].join(' ')).join() !== '↑ 10000 30000,↑ 40000 40000,↑ 100000 110000,↓ 110000 120000')
+    throw Error('Wrong regulation periods');
+if (regulationSummary(regulated,runs) !== '↑ 3 times, 1 min · ↓ 1 time, < 1 min') throw Error('Wrong summary');
+if (regulationSummary(regulated,runs.slice(0,1)) !== '▮ Boost: 1 time, < 1 min') throw Error('Wrong boost summary');
+if (regulationSummary([{status:O}],[]) !== 'No boost or trim' || regulationSummary([{status:O},{}],[]) !== '')
+    throw Error('Claimed no regulation without status');
+const mode = timeline(regulated,120000,120000);
+for (const show of [true,false]) {
+    const plot = graph(mode,'v','#68e2b2',78,v => v+' V',1,show);
+    if (plot.low !== 207 || plot.high !== 245 || plot.regulated !== show) throw Error('Wrong input range');
+    plot.area.width = 366;
+    plot.area.height = 78;
+    plot.area.hover = true;
+    for (const [px,text] of [[33,show ? '208.0 → 233 V  ↑' : '208 V'],[333,show ? '245.0 → 220 V  ↓' : '245 V'],[3,'220 V']]) {
+        pointer = px;
+        plot.area['motion-event'](plot.area);
+        plot.area.queue_repaint();
+        if (!plot.area.text.endsWith('   '+text)) throw Error('Wrong tooltip: '+plot.area.text);
+    }
+}

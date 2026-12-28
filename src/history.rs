@@ -35,7 +35,7 @@ fn save(dir: &Path, data: &mut Value, now: u64, restore: bool) -> Result<()> {
 
 fn append(file: &Path, data: &Value, now: u64) -> Result<()> {
     let point = json!({"device":data["device"],"minutes":data["minutes"],"time":now, "line":data["line"], "watts":data["watts"],
-        "battery":data["battery"], "charge":data["charge"], "load":data["load"]});
+        "battery":data["battery"], "charge":data["charge"], "load":data["load"], "output":data["output"], "status":data["status"]});
     let mut out = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -119,7 +119,7 @@ mod tests {
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         ));
         fs::create_dir(&dir)?;
-        let mut data = json!({"device":"one","minutes":71,"line":208.8,"serial":"private","battery":27.0,"watts":86.1,"load":12.3,"charge":100.0});
+        let mut data = json!({"device":"one","minutes":71,"line":208.8,"serial":"private","battery":27.0,"watts":86.1,"load":12.3,"charge":100.0,"output":233.9,"status":"BOOST ONLINE"});
         fs::write(dir.join("1.jsonl"), b"{\"time\":3600000,\"line\":227.5}\n")?;
         save(&dir, &mut data, HOUR + 10000, true)?;
         assert_eq!(data["history"], json!([{"time":HOUR,"line":227.5}]));
@@ -139,7 +139,7 @@ mod tests {
         assert_eq!(
             points[0],
             json!({"time":2 * HOUR + 20000, "minutes":71, "line":208.8,
-            "battery":27.0, "watts":86.1, "load":12.3, "charge":100.0})
+            "battery":27.0, "watts":86.1, "load":12.3, "charge":100.0, "output":233.9, "status":"BOOST ONLINE"})
         );
         assert!(points[0].get("serial").is_none());
         assert!(data["restoreError"].is_string());
