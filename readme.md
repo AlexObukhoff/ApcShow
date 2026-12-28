@@ -4,7 +4,7 @@
 
 Monitor an APC UPS from the Cinnamon panel, the desktop, or both. The panel applet shows battery charge and estimated runtime. The desktop desklet keeps voltage and load charts visible. Both offer up to 24 hours of history and optional maintenance controls.
 
-![Expanded view with input voltage, boost periods, load power, energy use and battery age](preview-en.png)
+![Expanded view with voltage and power charts, power events, battery age and shutdown limits](preview-en.png)
 
 ## Install
 
