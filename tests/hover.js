@@ -1,7 +1,7 @@
 const Cairo = imports.cairo;
 const {GLib} = imports.gi;
 const [,source] = GLib.file_get_contents('applet/dashboard.js');
-const loadGraph = new Function('imports','global','const module = {};\n'+imports.byteArray.toString(source)+'\nreturn {graph,graphColumns,regulationRuns,regulationSummary,timeline,timeScale,powerIcon,loadBar};');
+const loadGraph = new Function('imports','global','const module = {};\n'+imports.byteArray.toString(source)+'\nreturn {graph,graphColumns,regulationRuns,regulationSummary,energy,batteryAge,timeline,timeScale,powerIcon,loadBar};');
 let pointer;
 class DrawingArea {
     connect(signal, callback) { this[signal] = callback; }
@@ -18,7 +18,7 @@ class DrawingArea {
         return cr;
     }
 }
-const {graph,graphColumns,regulationRuns,regulationSummary,timeline,timeScale,powerIcon,loadBar} = loadGraph({
+const {graph,graphColumns,regulationRuns,regulationSummary,energy,batteryAge,timeline,timeScale,powerIcon,loadBar} = loadGraph({
     cairo: Cairo,
     ui: {applet: {TextIconApplet: class {}}},
     gi: {GLib,St: {DrawingArea}}
@@ -160,3 +160,10 @@ for (const show of [true,false]) {
         if (!plot.area.text.endsWith('   '+text)) throw Error('Wrong tooltip: '+plot.area.text);
     }
 }
+
+const used = energy([[0,360],[10000,720],[20000,null],[30000,360],[90000,360],[100000,360]].map(([time,watts]) => ({time,watts})));
+if (Math.abs(used-4) > 1e-9 || energy([{time:0,watts:100}]) !== 0) throw Error('Wrong energy: '+used);
+const today = Date.parse('2026-12-28');
+if (batteryAge('2023-12-28',today).toFixed(1) !== '3.0' || batteryAge('2023-12-28',today) < 3) throw Error('Wrong battery age');
+for (const bad of [undefined,null,'12/28/20','2027-01-01','2026-99-99'])
+    if (!Number.isNaN(batteryAge(bad,today))) throw Error('Accepted battery date: '+bad);

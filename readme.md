@@ -4,7 +4,7 @@
 
 Monitor an APC UPS from the Cinnamon panel, the desktop, or both. The panel applet shows battery charge and estimated runtime. The desktop desklet keeps voltage and load charts visible. Both offer up to 24 hours of history and optional maintenance controls.
 
-![Expanded view with a load gauge, input voltage and load power charts](preview-en.png)
+![Expanded view with input voltage, boost periods, load power, energy use and battery age](preview-en.png)
 
 ## Install
 
@@ -54,6 +54,8 @@ Hover over the panel icon for battery voltage, the number of transfers to batter
 | Input voltage | Utility voltage (`LINEV`). If unavailable, the chart shows battery voltage (`BATTV`). |
 | Boost and trim | Amber bands in the expanded view mark periods when the UPS raised or lowered the voltage. The amber line is the output voltage (`OUTPUTV`). The line below the chart shows the lowest and highest input voltage, and how often and for how long the UPS regulated it in the selected period. |
 | Temperature | Temperature reported by the UPS (`ITEMP`), shown in the expanded view. |
+| Energy for the period | Estimated energy delivered to the load during the selected period. Gaps in the history are not counted. |
+| Battery age | Years since the battery replacement date (`BATTDATE`). After three years, both widgets suggest planning a replacement. |
 | Load power | Estimated output in watts, calculated as `LOADPCT × NOMPOWER / 100`. The ≈ symbol marks the estimate. Wall consumption can differ because of conversion losses and battery charging. |
 
 Both widgets hide missing readings and keep reported zeros. The load bar needs `LOADPCT`. The dashboard selects up to two charts. It prefers input or battery voltage and load power or load percentage, then fills free slots with charge and runtime. A single chart gets more height. With no charts, the period selector disappears.

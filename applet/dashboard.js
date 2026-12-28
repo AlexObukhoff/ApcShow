@@ -114,6 +114,23 @@ function regulationSummary(points, runs) {
     }).join(' · ');
 }
 
+// Watt-hours delivered to the load. Gaps in the history are not counted.
+function energy(points) {
+    return points.reduce((sum,p,i) => {
+        const next = points[i+1];
+        const ms = next ? next.time-p.time : 0;
+        return Number.isFinite(p.watts) && ms <= MAX_GAP_MS ? sum+p.watts*ms/3600000 : sum;
+    },0);
+}
+
+// APC lead-acid batteries usually last 3 to 5 years.
+const BATTERY_YEARS = 3;
+
+function batteryAge(date, now = Date.now()) {
+    const years = /^\d{4}-\d\d-\d\d$/.test(date) ? (now-Date.parse(date))/31557600000 : NaN;
+    return years >= 0 ? years : NaN;
+}
+
 function statusNotice(previous, data) {
     if (!previous || previous.status === data.status) return null;
     if (data.error) return {
@@ -620,7 +637,7 @@ class Dashboard {
         const actions = !!(d.test || d.date || alarm);
         const controlsAvailable = big && actions && d.controls && GLib.file_test(helper,GLib.FileTest.IS_EXECUTABLE);
         const layout = JSON.stringify([language,big,this.span,d.error,this.monitor.servicing,d.model,d.status,
-            d.online,d.controls,controlsAvailable,d.driver,d.test,d.alarm,!!d.date,
+            d.online,d.controls,controlsAvailable,d.driver,d.test,d.alarm,d.date,batteryAge(d.date) >= BATTERY_YEARS,
             [d.line,d.battery,d.watts,d.load,d.charge,d.minutes,d.onBattery,d.output,d.temperature].map(Number.isFinite),
             d.load > 100,!!d.historyError,!!d.restoreError]);
         const now = Date.now();
@@ -741,6 +758,9 @@ class Dashboard {
                     series.regulated === (shade === amber) ? series.summary : '',shade,13));
                 section.add_actor(row(live(() => tr('Min.')+' '+fmt(series.low,'',digits)+' · '+
                     tr('Max.')+' '+fmt(series.high,unit,digits),muted,13),...events));
+                const showEvents = () => events.forEach(e => { e.visible = !!e.text; });
+                showEvents();
+                this.updates.push(showEvents);
             }
             if (showTime) {
                 const wait = label(tr('Collecting data…'),muted,13);
@@ -756,6 +776,12 @@ class Dashboard {
                 showScale();
                 this.updates.push(showScale);
             }
+            if (big && key === 'watts') {
+                section.add_actor(row(label(tr('Energy for the period'),muted,13),live(() => {
+                    const wh = energy(axis.points);
+                    return '≈ '+(wh < 1000 ? fmt(wh,' '+tr('Wh')) : fmt(wh/1000,' '+tr('kWh'),2));
+                },muted,13)));
+            }
             add(section);
         };
         charts.forEach((chart,i) => plot(...chart,i === charts.length-1));
@@ -770,7 +796,11 @@ class Dashboard {
             this.render();
         };
         const controls = [];
+        const old = batteryAge(d.date) >= BATTERY_YEARS;
+        if (old) footer.add_actor(label(tr('Battery is over 3 years old. Plan a replacement'),amber,13));
         if (big) {
+            if (Number.isFinite(batteryAge(d.date))) footer.add_actor(row(label(tr('Battery age'),muted),
+                live(data => fmt(batteryAge(data.date),' '+tr('years'),1),old ? amber : muted)));
             if (d.test) footer.add_actor(row(label(tr('Last self-test'),muted),label(tr(d.test),muted)));
             if (controlsAvailable) {
                 if (d.test) controls.push(button(tr('Self-test'),()=>this.action('test',tr('Start a self-test')),'apc-primary'));

@@ -199,6 +199,15 @@ check(boosted.includes('208.8') && boosted.includes('233.9') && boosted.includes
 app.expanded = false;
 check(!display({...boost,output:233.9},['Input voltage']).some(text => String(text).includes('Boost: 1')));
 app.expanded = true;
+const isoDate = years => new Date(Date.now()-years*31557600000).toISOString().slice(0,10);
+const warning = 'Battery is over 3 years old. Plan a replacement';
+const aged = display({watts:90,date:isoDate(3.5)},['Load power']);
+check(aged.includes(warning) && aged.includes('3.5 years') && aged.includes('Energy for the period') && aged.includes('≈ 0 Wh'));
+const fresh = display({date:isoDate(.5)},[]);
+check(!fresh.includes(warning) && fresh.includes('0.5 years'));
+app.expanded = false;
+check(display({date:isoDate(3.5)},[]).includes(warning) && !display({date:isoDate(.5)},[]).includes(warning));
+app.expanded = true;
 installed = true;
 const usb = {driver:'USB UPS Driver',controls:true,alarm:'No alarm'};
 const sound = display(usb,[]);
